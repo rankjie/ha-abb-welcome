@@ -54,12 +54,56 @@ _LOGGER = get_redacting_logger(__name__)
 DEFAULT_EXPIRES = 600
 REFRESH_MARGIN = 60
 
+# RFC 3261 Timer F: how long a REGISTER may wait for its final response.  A
+# gateway that stops answering would otherwise leave the binding silently
+# expired until the connection itself fails.
+REGISTER_RESPONSE_TIMEOUT = 32
+
 # Reconnect backoff steps (seconds) used after unexpected disconnects.
 RECONNECT_BACKOFF = (2, 5, 10, 30, 60)
 # How long an unanswered INVITE counts as a ring; its CANCEL ends it sooner.
 _RING_WINDOW_SECONDS = 45
 
 USER_AGENT = "ABB-Welcome-HA-Listener/1.0"
+
+
+class RegisterRejectedError(RuntimeError):
+    """The gateway answered REGISTER with a final status other than 200."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"REGISTER rejected with status {status_code}")
+        self.status_code = status_code
+
+
+class RegisterTimeoutError(RuntimeError):
+    """The gateway sent no final response to REGISTER in time."""
+
+
+def _listener_error_label(err: BaseException) -> tuple[str, int]:
+    """Return a fixed label and numeric code that survive log redaction.
+
+    The redaction filter blanks every text argument of a SIP log line, so the
+    exception text itself cannot be logged.
+    """
+    if isinstance(err, RegisterRejectedError):
+        return "register_rejected", err.status_code
+    if isinstance(err, RegisterTimeoutError):
+        return "register_timeout", 0
+    if isinstance(err, asyncio.IncompleteReadError):
+        return "connection_closed", len(err.partial)
+    if isinstance(err, asyncio.LimitOverrunError):
+        return "frame_too_large", err.consumed
+    if isinstance(err, ssl.SSLError):
+        return "tls_error", err.errno or 0
+    if isinstance(err, ConnectionRefusedError):
+        return "connection_refused", err.errno or 0
+    if isinstance(err, ConnectionResetError):
+        return "connection_reset", err.errno or 0
+    if isinstance(err, TimeoutError):
+        return "connect_timeout", 0
+    if isinstance(err, OSError):
+        return "os_error", err.errno or 0
+    return "unexpected", 0
 
 
 @dataclass
@@ -1005,10 +1049,14 @@ class SipListener:
             except Exception as err:  # noqa: BLE001
                 self._set_state("disconnected")
                 delay = RECONNECT_BACKOFF[min(attempt, len(RECONNECT_BACKOFF) - 1)]
+                label, code = _listener_error_label(err)
                 _LOGGER.warning(
-                    "[abb] SIP listener error (%s); reconnecting in %ds",
-                    err,
+                    "[abb] SIP listener error (%s, code %d); reconnecting in %ds",
+                    label,
+                    code,
                     delay,
+                    # Only an unclassified failure needs its traceback.
+                    exc_info=label == "unexpected",
                 )
                 attempt += 1
                 try:
@@ -1108,14 +1156,8 @@ class SipListener:
         ]
         await self._send_request(writer, "REGISTER", reg_uri, base_headers, "")
 
-        frame = await self._read_final_response(
-            reader,
-            call_id=call_id,
-            cseq_number=cseq,
-            cseq_method="REGISTER",
-            writer=writer,
-            local_ip=local_ip,
-            local_port=local_port,
+        frame = await self._read_register_response(
+            reader, call_id, cseq, writer, local_ip, local_port
         )
         if frame.status_code == 401:
             challenge = _header(frame.headers, "WWW-Authenticate")
@@ -1136,18 +1178,12 @@ class SipListener:
             base_headers[5] = f"CSeq: {cseq} REGISTER"
             base_headers.append(f"Authorization: {auth}")
             await self._send_request(writer, "REGISTER", reg_uri, base_headers, "")
-            frame = await self._read_final_response(
-                reader,
-                call_id=call_id,
-                cseq_number=cseq,
-                cseq_method="REGISTER",
-                writer=writer,
-                local_ip=local_ip,
-                local_port=local_port,
+            frame = await self._read_register_response(
+                reader, call_id, cseq, writer, local_ip, local_port
             )
 
         if frame.status_code != 200:
-            raise RuntimeError(f"REGISTER rejected: {frame.start_line}")
+            raise RegisterRejectedError(frame.status_code or 0)
         _LOGGER.info(
             "[abb] SIP listener registered as %s on %s:%d (Expires=%d)",
             self.username,
@@ -1156,6 +1192,31 @@ class SipListener:
             expires,
         )
         return cseq
+
+    async def _read_register_response(
+        self,
+        reader: asyncio.StreamReader,
+        call_id: str,
+        cseq: int,
+        writer: asyncio.StreamWriter,
+        local_ip: str,
+        local_port: int,
+    ) -> "_SipFrame":
+        try:
+            async with asyncio.timeout(REGISTER_RESPONSE_TIMEOUT):
+                return await self._read_final_response(
+                    reader,
+                    call_id=call_id,
+                    cseq_number=cseq,
+                    cseq_method="REGISTER",
+                    writer=writer,
+                    local_ip=local_ip,
+                    local_port=local_port,
+                )
+        except TimeoutError as err:
+            raise RegisterTimeoutError(
+                f"No final REGISTER response within {REGISTER_RESPONSE_TIMEOUT}s"
+            ) from err
 
     async def _deregister(self) -> None:
         """Send a REGISTER with Expires:0 so the gateway drops our binding now.

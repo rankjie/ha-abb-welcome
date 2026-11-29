@@ -197,3 +197,88 @@ def test_register_wait_dispatches_requests_and_matches_exact_response() -> None:
     assert sip_listener._header(result.headers, "Call-ID") == "register"
     assert sip_listener._header(result.headers, "CSeq") == "7 REGISTER"
     assert frames == []
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (sip_listener.RegisterRejectedError(403), ("register_rejected", 403)),
+        (sip_listener.RegisterTimeoutError("late"), ("register_timeout", 0)),
+        (asyncio.IncompleteReadError(b"SIP/2.0", 100), ("connection_closed", 7)),
+        (ConnectionResetError(54, "reset"), ("connection_reset", 54)),
+        (ConnectionRefusedError(61, "refused"), ("connection_refused", 61)),
+        (TimeoutError(), ("connect_timeout", 0)),
+        (OSError(65, "no route"), ("os_error", 65)),
+        (ValueError("bad header"), ("unexpected", 0)),
+    ],
+)
+def test_listener_errors_are_classified_without_their_text(error, expected) -> None:
+    assert sip_listener._listener_error_label(error) == expected
+
+
+def test_listener_error_log_keeps_the_label_and_code(caplog) -> None:
+    listener = sip_listener.SipListener(
+        "gateway.invalid", "ha", "secret", "example.invalid"
+    )
+
+    async def rejected():
+        listener._stop_event.set()
+        raise sip_listener.RegisterRejectedError(403)
+
+    listener._connect_register_and_read = rejected
+    with caplog.at_level("WARNING"):
+        asyncio.run(listener._main_loop())
+
+    assert "SIP listener error (register_rejected, code 403)" in caplog.text
+
+
+def _register_listener(monkeypatch, read_frame):
+    monkeypatch.setattr(sip_listener, "REGISTER_RESPONSE_TIMEOUT", 0.05)
+    listener = sip_listener.SipListener(
+        "gateway.invalid", "ha", "secret", "example.invalid"
+    )
+    listener._read_frame = read_frame
+    listener._emit_frame = lambda *_args: None
+    return listener
+
+
+def _register(listener):
+    return asyncio.run(
+        listener._do_register(None, _Writer(), "192.0.2.20", 40000, 1, 600)
+    )
+
+
+def test_register_without_a_final_response_times_out(monkeypatch) -> None:
+    async def silent(_reader):
+        await asyncio.sleep(1)
+
+    listener = _register_listener(monkeypatch, silent)
+
+    with pytest.raises(sip_listener.RegisterTimeoutError):
+        _register(listener)
+
+
+def test_register_rejection_carries_the_status_code(monkeypatch) -> None:
+    writer_calls = []
+
+    async def forbidden(_reader):
+        call_id = writer_calls[-1]
+        return sip_listener._SipFrame(
+            start_line="SIP/2.0 403 Forbidden",
+            headers=[("Call-ID", call_id), ("CSeq", "1 REGISTER")],
+            body=b"",
+            raw=b"",
+        )
+
+    listener = _register_listener(monkeypatch, forbidden)
+
+    async def send_request(_writer, _method, _uri, headers, _body):
+        writer_calls.append(sip_listener._header(
+            [tuple(h.split(": ", 1)) for h in headers], "Call-ID"
+        ))
+
+    listener._send_request = send_request
+
+    with pytest.raises(sip_listener.RegisterRejectedError) as raised:
+        _register(listener)
+    assert raised.value.status_code == 403
