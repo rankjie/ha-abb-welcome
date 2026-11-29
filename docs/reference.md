@@ -96,8 +96,8 @@ data:
 The integration registers extra contacts for its own SIP account (8 by
 default, `probes` changes that) and answers the ring from each one, 2.5
 seconds apart, without accepting the call. When the ring ends, a notification
-lists for every contact which lines it took and how many packets it received.
-A contact with 0 packets was not served. Other devices can miss video during
+lists for every contact which lines it took, how many packets it received and
+when the gateway cancelled it. A contact with 0 packets was not served. Other devices can miss video during
 the probed ring, and Home Assistant's camera should stay closed.
 
 `test` chooses how the contacts answer:

@@ -558,7 +558,7 @@ class SipListener:
         self._on_message = on_message
         self._on_message_diagnostic = on_message_diagnostic
         self._message_diagnostics_until = 0.0
-        self._custom_media_crypto = custom_media_crypto
+        self.custom_media_crypto = custom_media_crypto
         # Read on each accepted ring, so an options change applies to the next.
         self.ring_video_size = ring_video_size
 
@@ -660,7 +660,7 @@ class SipListener:
                 return None
 
             call_id = _header(frame.headers, "Call-ID")
-            offer = parse_sdp(frame.body, custom_media_crypto=self._custom_media_crypto)
+            offer = parse_sdp(frame.body, custom_media_crypto=self.custom_media_crypto)
             _LOGGER.info(
                 "[abb] listener: SDP encryption metadata media_count=%d "
                 "crypto_attrs=%d crypto_parsed_media=%d "
@@ -686,7 +686,7 @@ class SipListener:
                     ),
                     0,
                 ),
-                self._custom_media_crypto,
+                self.custom_media_crypto,
             )
             for media in offer.medias:
                 if media.crypto_attribute_count == 0:
@@ -711,7 +711,7 @@ class SipListener:
                 if media.media in ("audio", "video") and media.port > 0
             ]
             directional_crypto = (
-                self._custom_media_crypto
+                self.custom_media_crypto
                 and bool(offered_media)
                 and all(
                     media.abb_encrypt and media.crypto_tag is not None

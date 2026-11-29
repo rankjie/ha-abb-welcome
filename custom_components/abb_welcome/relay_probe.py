@@ -19,9 +19,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from .intercom_dialer import USER_AGENT, parse_sdp
-from .redaction import get_redacting_logger
+from .intercom_dialer import USER_AGENT, ParsedSdp, parse_sdp
+from .redaction import get_redacting_logger, sdp_for_log
 from .sip_listener import (
+    _append_audio_answer,
+    _append_video_answer,
     _build_ssl_context,
     _digest_response,
     _offered_video_size,
@@ -48,6 +50,7 @@ ANSWER_INTERVAL_SECONDS = 2.5
 RING_LIMIT_SECONDS = 75
 _REGISTER_EXPIRES = 120
 _REGISTER_REFRESH = 60
+_RING_END_POLL_SECONDS = 0.5
 
 
 @dataclass(frozen=True)
@@ -82,25 +85,35 @@ def plan_answers(test: str, medias: list[str], probes: int) -> list[ProbeAnswer]
 
 
 def build_answer_sdp(
-    offer_lines: list[tuple[str, str, str]],
+    offer: ParsedSdp,
     ports: list[int],
     *,
     list_rejected: bool,
     username: str,
     media_ip: str,
 ) -> str:
-    """Answer an offer of ``(media, proto, formats)`` lines; port 0 rejects."""
+    """Answer the offer's lines in order; port 0 rejects a line.
+
+    An accepted line carries the same codec and encryption attributes as the
+    listener's own answer. The station sends nothing for an answer without
+    them, so the probe would count 0 packets whatever the gateway does.
+    """
     lines = [
         "v=0",
         f"o={username} 1 1 IN IP4 {media_ip}",
         "s=Talk",
         f"c=IN IP4 {media_ip}",
+        "b=AS:380",
         "t=0 0",
     ]
-    for (media, proto, formats), port in zip(offer_lines, ports):
-        if port == 0 and not list_rejected:
-            continue
-        lines.append(f"m={media} {port} {proto} {formats}")
+    for desc, port in zip(offer.medias, ports):
+        if port and desc.media == "audio":
+            _append_audio_answer(lines, desc, port, None)
+        elif port:
+            _append_video_answer(lines, desc, port, None)
+        elif list_rejected:
+            formats = " ".join(str(pt) for pt in desc.payload_types) or "0"
+            lines.append(f"m={desc.media} 0 {desc.proto or 'RTP/AVP'} {formats}")
     return "\r\n".join(lines) + "\r\n"
 
 
@@ -111,6 +124,8 @@ class ProbeResult:
     taken: list[str] = field(default_factory=list)
     listed_lines: int = 0
     packets: dict[str, int] = field(default_factory=dict)
+    first_packet_after: dict[str, float] = field(default_factory=dict)
+    cancelled_after: float | None = None
     error: str = ""
 
 
@@ -123,22 +138,35 @@ def format_report(
         "",
         f"Offered: {', '.join(offered) if offered else 'nothing'}",
         "",
-        "| Probe | Answered after | Lines in answer | Took | Packets received |",
-        "|---|---|---|---|---|",
+        "| Probe | Answered after | Lines in answer | Took "
+        "| Packets received | Cancelled after |",
+        "|---|---|---|---|---|---|",
     ]
     for result in results:
         if result.error:
-            rows.append(f"| {result.number} | - | - | - | {result.error} |")
+            rows.append(f"| {result.number} | - | - | - | {result.error} | - |")
             continue
+        cancelled = (
+            "not cancelled"
+            if result.cancelled_after is None
+            else f"{result.cancelled_after:.1f} s"
+        )
         if result.answered_after is None:
-            rows.append(f"| {result.number} | not answered | - | - | - |")
+            rows.append(f"| {result.number} | not answered | - | - | - | {cancelled} |")
             continue
         packets = ", ".join(
-            f"{line} {count}" for line, count in result.packets.items()
+            f"{line} {count}"
+            + (
+                f" (first after {result.first_packet_after[line]:.1f} s)"
+                if line in result.first_packet_after
+                else ""
+            )
+            for line, count in result.packets.items()
         )
         rows.append(
             f"| {result.number} | {result.answered_after:.1f} s | "
-            f"{result.listed_lines} | {', '.join(result.taken)} | {packets} |"
+            f"{result.listed_lines} | {', '.join(result.taken)} | {packets} "
+            f"| {cancelled} |"
         )
     return "\n".join(rows)
 
@@ -167,8 +195,11 @@ class _Frame:
 class _Counter(asyncio.DatagramProtocol):
     def __init__(self) -> None:
         self.count = 0
+        self.first: float | None = None
 
     def datagram_received(self, data: bytes, addr) -> None:  # noqa: ANN001
+        if self.first is None:
+            self.first = time.monotonic()
         self.count += 1
 
 
@@ -212,6 +243,11 @@ class _Probe:
     def collect(self) -> None:
         self.result.packets = {
             line: counter.count for line, counter in self._counters.items()
+        }
+        self.result.first_packet_after = {
+            line: counter.first - self.owner.ring_started
+            for line, counter in self._counters.items()
+            if counter.first is not None
         }
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
@@ -319,6 +355,10 @@ class _Probe:
             self._respond(frame, 200, "OK")
             if self.invite is not None:
                 self._respond(self.invite, 487, "Request Terminated")
+            if not self.cancelled.is_set():
+                self.result.cancelled_after = (
+                    time.monotonic() - self.owner.ring_started
+                )
             self.cancelled.set()
         elif frame.method != "ACK":
             self._respond(frame, 200, "OK")
@@ -330,16 +370,14 @@ class _Probe:
             FIRST_ANSWER_SECONDS + ANSWER_INTERVAL_SECONDS * (number - 1)
         )
         try:
-            offer = parse_sdp(self.invite.body)
+            offer = parse_sdp(
+                self.invite.body, custom_media_crypto=owner.custom_media_crypto
+            )
             medias = [desc.media for desc in offer.medias]
             answer = plan_answers(owner.test, medias, owner.probes)[number - 1]
             loop = asyncio.get_running_loop()
             ports = []
-            offer_lines = []
             for desc, accepted in zip(offer.medias, answer.accept):
-                offer_lines.append(
-                    (desc.media, desc.proto, " ".join(map(str, desc.payload_types)))
-                )
                 if not accepted:
                     ports.append(0)
                     continue
@@ -356,7 +394,7 @@ class _Probe:
                 self._counters[label] = counter
                 ports.append(sock.getsockname()[1])
             body = build_answer_sdp(
-                offer_lines,
+                offer,
                 ports,
                 list_rejected=answer.list_rejected,
                 username=owner.username,
@@ -364,6 +402,7 @@ class _Probe:
             )
             self.result.taken = list(self._counters)
             self.result.listed_lines = body.count("\r\nm=")
+            _LOGGER.debug("[abb] relay probe %d answer: %s", number, sdp_for_log(body))
             self._respond(
                 self.invite,
                 183,
@@ -395,6 +434,7 @@ class RelayProbe:
         wait: float = DEFAULT_WAIT_SECONDS,
         port: int = 5061,
         transport: str = "tls",
+        custom_media_crypto: bool = False,
     ) -> None:
         if test not in TESTS:
             raise ValueError(f"unknown test {test!r}")
@@ -407,6 +447,7 @@ class RelayProbe:
         self.wait = wait
         self.port = port
         self.transport = transport
+        self.custom_media_crypto = custom_media_crypto
         self.ring_started = 0.0
         self._ring = asyncio.Event()
         self._offered: list[str] = []
@@ -439,18 +480,17 @@ class RelayProbe:
                 await asyncio.wait_for(self._ring.wait(), self.wait)
             except asyncio.TimeoutError:
                 return f"Relay probe `{self.test}`: no ring arrived within {int(self.wait)} s"
-            ended = [
-                asyncio.create_task(probe.cancelled.wait())
-                for probe in ready
-                if probe.invite is not None
-            ]
-            done, pending = await asyncio.wait(
-                ended, timeout=RING_LIMIT_SECONDS, return_when=asyncio.FIRST_COMPLETED
-            )
-            for task in pending:
-                task.cancel()
-            # Let the other probes see their own CANCEL before the sockets close.
-            await asyncio.sleep(1)
+            # The gateway can cancel one contact while the ring goes on for
+            # the others, so the run lasts until every rung contact is cancelled.
+            deadline = self.ring_started + RING_LIMIT_SECONDS
+            done = False
+            while not done and time.monotonic() < deadline:
+                await asyncio.sleep(_RING_END_POLL_SECONDS)
+                done = all(
+                    probe.cancelled.is_set()
+                    for probe in ready
+                    if probe.invite is not None
+                )
             length = time.monotonic() - self.ring_started
             for probe in probes:
                 probe.collect()

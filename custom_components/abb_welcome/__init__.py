@@ -1095,6 +1095,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 wait=wait,
                 port=listener.port,
                 transport=listener.transport,
+                custom_media_crypto=listener.custom_media_crypto,
             )
             notification_id = f"{DOMAIN}_relay_probe_{target}"
 

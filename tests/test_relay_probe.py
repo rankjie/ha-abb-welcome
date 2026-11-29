@@ -81,19 +81,43 @@ def test_an_offer_without_video_is_refused():
 
 
 def test_rejected_lines_are_listed_with_port_zero_or_left_out():
-    offer_lines = [("audio", "RTP/AVP", "8 101"), ("video", "RTP/AVP", "102"), ("video", "RTP/AVP", "102")]
+    offer = probe.parse_sdp(_OFFER)
     kwargs = {"username": "ha", "media_ip": "192.0.2.2"}
-    full = probe.build_answer_sdp(offer_lines, [40000, 0, 40002], list_rejected=True, **kwargs)
-    short = probe.build_answer_sdp(offer_lines, [40000, 40002, 0], list_rejected=False, **kwargs)
+    full = probe.build_answer_sdp(offer, [40000, 0, 40002, 0, 0], list_rejected=True, **kwargs)
+    short = probe.build_answer_sdp(offer, [40000, 0, 40002, 0, 0], list_rejected=False, **kwargs)
     assert [line for line in full.splitlines() if line.startswith("m=")] == [
-        "m=audio 40000 RTP/AVP 8 101",
+        "m=audio 40000 RTP/AVP 8",
         "m=video 0 RTP/AVP 102",
         "m=video 40002 RTP/AVP 102",
+        "m=video 0 RTP/AVP 102",
+        "m=video 0 RTP/AVP 102",
     ]
     assert [line for line in short.splitlines() if line.startswith("m=")] == [
-        "m=audio 40000 RTP/AVP 8 101",
+        "m=audio 40000 RTP/AVP 8",
         "m=video 40002 RTP/AVP 102",
     ]
+
+
+def test_accepted_lines_answer_the_codec_and_the_offered_encryption():
+    key = "MDEyMzQ1Njc4OWFiY2RlZg=="
+    offer = probe.parse_sdp(
+        "v=0\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n"
+        "m=audio 50644 RTP/AVP 8\r\na=rtpmap:8 PCMA/8000\r\n"
+        f"a=crypto:1 AES_128_ECB inline:{key}\r\n"
+        "m=video 50646 RTP/AVP 102\r\na=rtpmap:102 H264/90000\r\n"
+        "a=fmtp:102 max-width=352;max-height=288\r\n"
+        f"a=crypto:1 AES_128_ECB inline:{key}\r\n",
+        custom_media_crypto=True,
+    )
+    answer = probe.build_answer_sdp(
+        offer, [40000, 40002], list_rejected=True, username="ha", media_ip="192.0.2.2"
+    )
+    audio, video = answer.split("m=video")
+    for section in (audio, video):
+        assert f"a=crypto:1 AES_128_ECB inline:{key}" in section
+        assert "a=sendrecv" in section
+    assert "a=rtpmap:8 PCMA/8000" in audio
+    assert "a=fmtp:102 max-width=352;max-height=288" in video
 
 
 class _FakeGateway:
@@ -141,8 +165,10 @@ class _FakeGateway:
                 ).encode()
             )
 
-    def cancel(self):
+    def cancel(self, only=None):
         for number, writer in enumerate(self.writers):
+            if only is not None and number != only:
+                continue
             writer.write(
                 (
                     "CANCEL sip:ha@example.invalid SIP/2.0\r\n"
@@ -189,12 +215,48 @@ def test_report_shows_which_probes_the_gateway_served(monkeypatch):
     report = asyncio.run(scenario())
     rows = [line for line in report.splitlines() if re.match(r"\| \d", line)]
     assert "Offered: audio, 352x288, 640x480, 1024x600, 1280x720" in report
-    assert [row.split("|")[5].strip() for row in rows] == [
-        "audio 0, 352x288 4",
-        "audio 0, 352x288 4",
+    packets = [row.split("|")[5].strip() for row in rows]
+    assert [re.sub(r"after [\d.]+ s", "after N s", cell) for cell in packets] == [
+        "audio 0, 352x288 4 (first after N s)",
+        "audio 0, 352x288 4 (first after N s)",
         "audio 0, 352x288 0",
     ]
     assert all(row.split("|")[3].strip() == "5" for row in rows)
+
+
+def test_one_cancelled_contact_does_not_end_the_run(monkeypatch):
+    monkeypatch.setattr(probe, "FIRST_ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(probe, "ANSWER_INTERVAL_SECONDS", 0.6)
+    monkeypatch.setattr(probe, "_RING_END_POLL_SECONDS", 0.05)
+
+    async def scenario():
+        gateway = _FakeGateway()
+        gateway.expected = 2
+        server = await asyncio.start_server(gateway.handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        run = asyncio.create_task(
+            probe.RelayProbe(
+                "127.0.0.1", "ha", "secret", "example.invalid",
+                test=probe.TEST_VIDEO_ONLY, probes=2, wait=5, port=port, transport="tcp",
+            ).run()
+        )
+        await asyncio.wait_for(gateway.registered.wait(), 5)
+        gateway.ring()
+        while 0 not in gateway.answers:
+            await asyncio.sleep(0.02)
+        gateway.cancel(only=0)
+        while 1 not in gateway.answers:
+            await asyncio.sleep(0.02)
+        gateway.cancel(only=1)
+        report = await asyncio.wait_for(run, 10)
+        server.close()
+        return report
+
+    report = asyncio.run(scenario())
+    rows = [line for line in report.splitlines() if re.match(r"\| \d", line)]
+    answered = [float(row.split("|")[2].split()[0]) for row in rows]
+    cancelled = [float(row.split("|")[6].split()[0]) for row in rows]
+    assert cancelled[0] < answered[1] <= cancelled[1]
 
 
 def test_no_ring_is_reported(monkeypatch):
