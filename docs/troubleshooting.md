@@ -21,6 +21,11 @@
   manually and retry.
 - **The gateway did not see our pairing request**: retry pairing; the
   portal-to-gateway link may have been briefly delayed.
+- **Unlock and live view work, but door rings never reach Home Assistant**:
+  where the `ha-…` app was approved (the IP gateway's web UI for a web-admin
+  gateway), check that **Conversation** is on; the gateway may not ring an
+  app without it. A pairing approved by hand can leave it off, and setup's
+  confirm step warns when the gateway reports it off.
 - **A door does not open**: try **Standard** unlock strategy. If the panel
   accepts the request but the door stays locked, as on the IP touch 7 setup
   described in [Setup](setup.md#busch-jaeger-ip-touch-7), set the [door opener code](unlocking.md#door-opener-code).

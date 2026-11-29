@@ -1642,3 +1642,59 @@ def test_setup_without_an_openable_globalip_door_asks_for_no_code(
     )
     assert list(form["data_schema"]) == []
     assert form["description_placeholders"]["opener_code_hint"] == ""
+
+
+@pytest.mark.parametrize(
+    ("permissions", "named", "unnamed"),
+    [
+        (
+            {"conversation": "no", "surveillance": "yes"},
+            ["**Conversation**"],
+            ["**Surveillance**"],
+        ),
+        (
+            {"conversation": "no", "surveillance": "no"},
+            ["**Conversation**", "**Surveillance**"],
+            [],
+        ),
+        (
+            {"conversation": "yes", "surveillance": "no"},
+            ["**Surveillance**"],
+            ["**Conversation**"],
+        ),
+    ],
+)
+def test_confirm_step_names_the_grants_the_gateway_withheld(
+    permissions, named, unnamed
+) -> None:
+    module = _load_config_flow()
+    flow = _confirm_flow(module, system_type="mrange")
+    flow._client_name = "ha-1795971416"
+    flow._client_permissions = permissions
+
+    hint = _run(flow.async_step_confirm())["description_placeholders"][
+        "permission_hint"
+    ]
+
+    assert "ha-1795971416" in hint
+    assert all(name in hint for name in named)
+    assert not any(name in hint for name in unnamed)
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        {"conversation": "yes", "surveillance": "yes"},
+        {"conversation": "unknown", "surveillance": "unknown"},
+        {},
+    ],
+    ids=["granted", "unknown", "state-before-the-check"],
+)
+def test_confirm_step_shows_no_permission_hint_without_a_denial(permissions) -> None:
+    module = _load_config_flow()
+    flow = _confirm_flow(module, system_type="mrange")
+    flow._client_permissions = permissions
+
+    form = _run(flow.async_step_confirm())
+
+    assert form["description_placeholders"]["permission_hint"] == ""

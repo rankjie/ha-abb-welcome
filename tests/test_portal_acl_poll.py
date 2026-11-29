@@ -284,6 +284,7 @@ def _pairing_record(system_type, permission, *, user_key="username"):
         "opaque-first-line\n[network]\n"
         f"systemtype={system_type}\n[user_1]\nuser=other\nopendoor=yes\n"
         f"[user_2]\n{user_key}=ha-client\nopendoor={permission}\n"
+        "conversation=yes\n"
     )
     return base64.b64encode(body.encode()).decode().rstrip("=")
 
@@ -301,19 +302,31 @@ def _read_pairing():
             "GlobalIP",
             "no",
             "user",
-            {"system_type": "GlobalIP", "open_door_permission": "no"},
+            {
+                "system_type": "GlobalIP",
+                "open_door_permission": "no",
+                "conversation_permission": "yes",
+            },
         ),
         (
             "mrange",
             "yes",
             "username",
-            {"system_type": "mrange", "open_door_permission": "yes"},
+            {
+                "system_type": "mrange",
+                "open_door_permission": "yes",
+                "conversation_permission": "yes",
+            },
         ),
         (
             "private text",
             "other text",
             "user",
-            {"system_type": "unknown", "open_door_permission": "unknown"},
+            {
+                "system_type": "unknown",
+                "open_door_permission": "unknown",
+                "conversation_permission": "yes",
+            },
         ),
     ],
 )
@@ -378,4 +391,39 @@ def test_missing_or_ambiguous_client_grant_stays_unknown(session, users):
         "status": "found",
         "system_type": "unknown",
         "open_door_permission": "unknown",
+        "conversation_permission": "unknown",
     }
+
+
+@pytest.mark.parametrize(
+    ("users", "expected"),
+    [
+        (
+            "[user_1]\nuser=other\nconversation=yes\nsurveillance=yes\n"
+            "[user_2]\nusername=ha-client\nconversation=no\nsurveillance=yes",
+            {"conversation": "no", "surveillance": "yes"},
+        ),
+        (
+            "[user_1]\nuser=ha-client\nconversation=yes\nsurveillance=no",
+            {"conversation": "yes", "surveillance": "no"},
+        ),
+        (
+            "[user_1]\nuser=ha-client\nopendoor=yes",
+            {"conversation": "unknown", "surveillance": "unknown"},
+        ),
+        (
+            "[user_1]\nuser=other\nconversation=no\nsurveillance=no",
+            {"conversation": "unknown", "surveillance": "unknown"},
+        ),
+        (
+            "[user_1]\nuser=ha-client\nconversation=yes\n"
+            "[user_2]\nuser=ha-client\nconversation=no",
+            {"conversation": "unknown", "surveillance": "unknown"},
+        ),
+    ],
+    ids=["denied", "granted", "missing-keys", "other-user-only", "ambiguous"],
+)
+def test_client_permissions_come_from_our_own_user_section(users, expected) -> None:
+    payload = f"encrypted-password\n[network]\ndomain=sip.example.invalid\n{users}\n"
+
+    assert portal.acl_client_permissions(payload, "ha-client") == expected

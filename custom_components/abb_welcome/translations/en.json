@@ -24,7 +24,7 @@
       },
       "manual_authorize": {
         "title": "Approve pairing on the gateway",
-        "description": "Auto-approval failed, but the pairing request was sent successfully and is waiting on your gateway. Please finish the approval manually:\n\n1. Open https://{gateway_ip}/ in a browser and log in as `admin`.\n2. Navigate to the **Portal / Portal Client** page.\n3. Find the pending app named:\n\n    **{client_name}**\n\n4. When prompted for an integrity code, enter:\n\n    **{integrity_code}**\n\n5. Confirm / Approve in the gateway UI.\n6. Click **Submit** below to continue.\n\nHome Assistant will wait up to 5 minutes for the gateway to confirm the pairing.{debug_report}"
+        "description": "Auto-approval failed, but the pairing request was sent successfully and is waiting on your gateway. Please finish the approval manually:\n\n1. Open https://{gateway_ip}/ in a browser and log in as `admin`.\n2. Navigate to the **Portal / Portal Client** page.\n3. Find the pending app named:\n\n    **{client_name}**\n\n4. Turn on every permission for this app, including **Conversation** (door rings may not reach Home Assistant without it) and **Surveillance**, and save.\n5. When prompted for an integrity code, enter:\n\n    **{integrity_code}**\n\n6. Confirm / Approve in the gateway UI.\n7. Click **Submit** below to continue.\n\nHome Assistant will wait up to 5 minutes for the gateway to confirm the pairing.{debug_report}"
       },
       "app_authorize": {
         "title": "Waiting for the device",
@@ -50,7 +50,7 @@
       },
       "confirm": {
         "title": "Confirm Setup",
-        "description": "Pairing complete.\n\nSIP user: `{sip_username}@{sip_domain}`\nDoors discovered ({door_count}):\n\n{door_names}{opener_code_hint}",
+        "description": "Pairing complete.\n\nSIP user: `{sip_username}@{sip_domain}`\nDoors discovered ({door_count}):\n\n{door_names}{opener_code_hint}{permission_hint}",
         "data": {
           "dtmf_unlock_code": "Door opener code",
           "dtmf_second_lock_code": "Second lock opener code"

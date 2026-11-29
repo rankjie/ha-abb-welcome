@@ -540,7 +540,15 @@ def _event_ids(*values: Any) -> list[str]:
     return ids
 
 
-def _paired_open_door_permission(config: configparser.ConfigParser, sip_username: str) -> str:
+# Grants of the paired client that setup and diagnostics report.  The official
+# app checks none of them on an incoming call, so a gateway that skips a client
+# when ringing must do so from its own copy of these grants.
+CLIENT_PERMISSION_KEYS = ("conversation", "surveillance")
+
+
+def _paired_permission(
+    config: configparser.ConfigParser, sip_username: str, key: str
+) -> str:
     if not sip_username or config.defaults():
         return "unknown"
     grants = []
@@ -548,7 +556,7 @@ def _paired_open_door_permission(config: configparser.ConfigParser, sip_username
         if section.startswith("user_"):
             user = config[section]
             if user.get("username", user.get("user")) == sip_username:
-                grants.append(user.get("opendoor"))
+                grants.append(user.get(key))
     if len(grants) == 1 and grants[0] in ("yes", "no"):
         return grants[0]
     return "unknown"
@@ -572,7 +580,10 @@ def _pairing_metadata(payload: str, sip_username: str) -> dict[str, str]:
         "system_type": family
         if family in ("GlobalIP", "mrange", "allegro")
         else "unknown",
-        "open_door_permission": _paired_open_door_permission(config, sip_username),
+        "open_door_permission": _paired_permission(config, sip_username, "opendoor"),
+        "conversation_permission": _paired_permission(
+            config, sip_username, "conversation"
+        ),
     }
 
 
@@ -797,6 +808,23 @@ def acl_system_type(payload: str) -> str:
     return config.get("network", "systemtype", fallback="").strip()
 
 
+def acl_client_permissions(payload: str, sip_username: str) -> dict[str, str]:
+    """Return ``yes``/``no``/``unknown`` for each of ``CLIENT_PERMISSION_KEYS``.
+
+    ``unknown`` means the ACL has no single ``[user_N]`` section for
+    ``sip_username`` with a yes/no value for that key.
+    """
+    config = configparser.ConfigParser(interpolation=None)
+    try:
+        config.read_string("\n".join(payload.splitlines()[1:]).replace("\x00", ""))
+    except configparser.Error:
+        return {key: "unknown" for key in CLIENT_PERMISSION_KEYS}
+    return {
+        key: _paired_permission(config, sip_username, key)
+        for key in CLIENT_PERMISSION_KEYS
+    }
+
+
 def parse_acl_update(
     payload: str, private_key_pem: bytes, app_sip_username: str | None = None
 ) -> tuple[str, str, list[dict[str, Any]]]:
@@ -848,7 +876,7 @@ def parse_acl_update(
     restrict_unlock = (
         app_sip_username is not None
         and config.get("network", "systemtype", fallback="") == "GlobalIP"
-        and _paired_open_door_permission(config, app_sip_username) != "yes"
+        and _paired_permission(config, app_sip_username, "opendoor") != "yes"
     )
     doors: list[dict[str, Any]] = []
     for sec in config.sections():

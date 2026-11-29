@@ -66,6 +66,7 @@ from .portal import (
     GatewayAdminError,
     GatewayWebAdminMissingError,
     PortalError,
+    acl_client_permissions,
     acl_system_type,
     compute_integrity_code,
     default_client_name,
@@ -112,6 +113,21 @@ DEVICE_KINDS = {
     "com.abb.ispf.client.welcome.panel": "Wi-Fi indoor station",
 }
 
+# A gateway is not known to skip a client without the grant, hence "may".
+PERMISSION_EFFECTS = (
+    (
+        "conversation",
+        "Without **Conversation**, door rings may not reach Home Assistant.",
+    ),
+    (
+        "surveillance",
+        "Without **Surveillance**, the live view may not work.",
+    ),
+)
+PERMISSION_HINT = (
+    "\n\n**Missing permissions.** {effects} Turn {pronoun} on for the app "
+    "**{client_name}** where it was approved."
+)
 # Shown on the confirm step only when it asks for a door opener code.
 OPENER_CODE_HINT = (
     "\n\nThis panel opens doors with a door opener code. Enter the code listed "
@@ -256,6 +272,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._integrity_display = ""
         self._doors: list[dict] = []
         self._system_type = ""
+        self._client_permissions: dict[str, str] = {}
         self._manual_authorize = False
         self._gateway_profile = GATEWAY_PROFILE_WEB_ADMIN
         self._app_authorize_error = ""
@@ -363,6 +380,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     "sip_domain": self._sip_domain,
                     "doors": self._doors,
                     "system_type": self._system_type,
+                    "client_permissions": self._client_permissions,
                 }
             )
         return data
@@ -395,6 +413,8 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             self._doors = list(data["doors"])
             # Absent from state saved before the opener-code setup step.
             self._system_type = str(data.get("system_type", ""))
+            # Absent from state saved before setup reported missing grants.
+            self._client_permissions = dict(data.get("client_permissions", {}))
 
     async def _async_find_pending_pairing(self) -> ConfigFlowResult | None:
         """Offer recovery before accepting credentials for a new identity."""
@@ -1128,6 +1148,17 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._sip_password = sip_password
         self._sip_domain = sip_domain
         self._system_type = acl_system_type(payload)
+        self._client_permissions = acl_client_permissions(payload, self._sip_username)
+        _LOGGER.info(
+            _LOG_PREFIX + "Pairing grants: conversation=%s, surveillance=%s",
+            self._client_permissions["conversation"],
+            self._client_permissions["surveillance"],
+        )
+        if "no" in self._client_permissions.values():
+            _LOGGER.warning(
+                _LOG_PREFIX
+                + "The pairing lacks a grant HA needs; see the setup confirm step"
+            )
         self._doors = []
         for idx, d in enumerate(doors_meta):
             door = {
@@ -1244,7 +1275,23 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                 "sip_username": self._sip_username,
                 "sip_domain": self._sip_domain,
                 "opener_code_hint": OPENER_CODE_HINT if code_keys else "",
+                "permission_hint": self._permission_hint(),
             },
+        )
+
+    def _permission_hint(self) -> str:
+        """Name the gateway grants this client lacks, if the ACL says so."""
+        effects = [
+            effect
+            for key, effect in PERMISSION_EFFECTS
+            if self._client_permissions.get(key) == "no"
+        ]
+        if not effects:
+            return ""
+        return PERMISSION_HINT.format(
+            effects=" ".join(effects),
+            pronoun="them" if len(effects) > 1 else "it",
+            client_name=self._client_name,
         )
 
     def _opener_code_keys(self) -> tuple[str, ...]:
