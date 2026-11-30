@@ -14,6 +14,9 @@ Gateway-level entities:
 - `switch.<gateway>_streaming_enabled` - arms stream startup for a short window.
   Turning it off tears down active streams/calls.
 - `switch.<gateway>_allow_pickup` - allows or refuses incoming-call pickup.
+- `switch.<gateway>_ring_preview` - opening the camera during a ring previews
+  the call without answering it. See
+  [Preview before answering](calls.md#preview-before-answering).
 - `binary_sensor.<gateway>_intercom_ringing` - turns on briefly when a SIP ring
   is observed.
 - `image.<gateway>_latest_screenshot` - latest gateway screenshot from event

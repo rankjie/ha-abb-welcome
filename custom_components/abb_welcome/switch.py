@@ -14,6 +14,9 @@ sees "is streaming permitted right now?" at a glance.
 ``Allow pickup`` is independent.  Turning it off keeps ordinary manual
 stream arming available, but incoming doorbell INVITEs will not auto-arm
 or be accepted by a stream consumer.
+
+``Ring preview`` chooses what opening the camera does to a ringing call:
+on previews it without answering, off answers it.
 """
 
 from __future__ import annotations
@@ -26,7 +29,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_ALLOW_PICKUP, DEFAULT_ALLOW_PICKUP
+from .const import (
+    CONF_ALLOW_PICKUP,
+    CONF_PREVIEW_BEFORE_ANSWER,
+    DEFAULT_ALLOW_PICKUP,
+    DEFAULT_PREVIEW_BEFORE_ANSWER,
+)
 from .device import gateway_device_info
 from .redaction import get_redacting_logger
 from .streaming_state import (
@@ -36,9 +44,12 @@ from .streaming_state import (
     disarm,
     get_state,
     is_pickup_allowed,
+    is_preview_before_answer,
     set_pickup_allowed,
+    set_preview_before_answer,
     signal_armed_changed,
     signal_pickup_allowed_changed,
+    signal_preview_before_answer_changed,
 )
 
 _LOGGER = get_redacting_logger(__name__)
@@ -55,6 +66,7 @@ async def async_setup_entry(
         [
             ABBStreamingArmedSwitch(hass, entry),
             ABBAllowPickupSwitch(hass, entry),
+            ABBRingPreviewSwitch(hass, entry),
         ]
     )
 
@@ -171,6 +183,64 @@ class ABBAllowPickupSwitch(SwitchEntity):
                 options={
                     **dict(self._entry.options),
                     CONF_ALLOW_PICKUP: allowed,
+                },
+            )
+        self.async_write_ha_state()
+
+
+class ABBRingPreviewSwitch(SwitchEntity):
+    """Per-gateway switch: opening the camera previews a ring instead of answering."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Ring preview"
+    _attr_icon = "mdi:eye-outline"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self._entry = entry
+        gateway_uuid = entry.data.get("gateway_uuid", "unknown")
+        self._attr_unique_id = f"{gateway_uuid}_ring_preview"
+        self._attr_device_info = gateway_device_info(entry.data)
+        self._unsub: Callable[[], None] | None = None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._unsub = async_dispatcher_connect(
+            self.hass,
+            signal_preview_before_answer_changed(self._entry.entry_id),
+            self._on_changed,
+        )
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+
+    @callback
+    def _on_changed(self) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def is_on(self) -> bool:
+        return is_preview_before_answer(self.hass, self._entry.entry_id)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._set_enabled(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._set_enabled(False)
+
+    def _set_enabled(self, enabled: bool) -> None:
+        set_preview_before_answer(self.hass, self._entry.entry_id, enabled)
+        stored = self._entry.options.get(
+            CONF_PREVIEW_BEFORE_ANSWER, DEFAULT_PREVIEW_BEFORE_ANSWER
+        )
+        if stored != enabled:
+            self.hass.config_entries.async_update_entry(
+                self._entry,
+                options={
+                    **dict(self._entry.options),
+                    CONF_PREVIEW_BEFORE_ANSWER: enabled,
                 },
             )
         self.async_write_ha_state()

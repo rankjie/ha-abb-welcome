@@ -46,9 +46,9 @@ This is independent from manual proactive streaming. You can still turn on
 ## Preview before answering
 
 By default, opening the camera during a ring answers the call: the indoor
-stations stop ringing and nobody else can pick up. With the option **Preview a
-ringing call without answering** turned on, opening the camera only previews
-the ring, the way the ABB Welcome app does:
+stations stop ringing and nobody else can pick up. With the **Ring preview**
+switch (`switch.<gateway>_ring_preview`) turned on, opening the camera only
+previews the ring, the way the ABB Welcome app does. It is off by default.
 
 - Video (and the visitor's audio, if the station sends it) arrives while every
   other station keeps ringing and can still answer.
@@ -56,11 +56,20 @@ the ring, the way the ABB Welcome app does:
   `talk_pcm16le`, `talk_tone` or `talk_audio_file`.
 - While previewing, the camera reports `previewing: true`, and
   `talkback_ready: true` because talking can start at any time.
-- The camera's `preview_before_answer` attribute tells whether the option is
+- The camera's `preview_before_answer` attribute tells whether the switch is
   on.
 - The preview lasts as long as the ring, also when no viewer is left, so the
   stream can be reopened. If another station answers or the ring times out, the
   stream closes and the ring's streaming window ends.
+
+A preview can take the video away from other devices. On a system whose door
+station offers its camera at several sizes, the first device to answer a ring
+with a preview kept the 352x288 video for itself: the ABB Welcome app, which
+uses that size, stayed without a picture while Home Assistant previewed, and
+Home Assistant got video only at 1280x720 when the app was first
+([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)). There is no fix
+on the Home Assistant side. If the app's picture matters more to you during a
+ring, leave the switch off.
 
 This only applies to a ringing call. Opening the camera outside a ring still
 places a call to the door station.

@@ -78,9 +78,13 @@ The ringing sensor turns on, and the camera for that door is unlocked for 2
 minutes without touching the switch.
 
 - Opening the camera **answers the call**: the indoor stations stop ringing.
-- To watch first and let the others keep ringing, turn on **Preview a ringing
-  call without answering** in the integration options. The call is then
-  answered when you start talking.
+- To watch first and let the others keep ringing, turn on the **Ring preview**
+  switch on the gateway device. The call is then answered when you start
+  talking. On some systems the ABB Welcome app loses its video while Home
+  Assistant previews a ring
+  ([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)), so decide
+  whether you want it: see
+  [Calls and streaming](docs/calls.md#preview-before-answering).
 - To keep Home Assistant from ever taking a ringing call, turn off the **Allow
   pickup** switch.
 
@@ -111,8 +115,7 @@ Open the integration's **Configure** menu.
 | Serve camera streams to the LAN over RTSP | Needed for Scrypted. Turn it off if you do not use it. |
 | Advertised LAN host, Preferred RTSP port | Leave as they are unless Scrypted cannot reach the stream. |
 | Allow pickup from streams | Whether opening the camera may take a ringing call. |
-| Preview a ringing call without answering | Watch a ring without answering it. Off by default. |
-| Video size taken from a ringing station | A ringing station can offer its camera at several sizes, and the gateway may send each size to only one device. If the ABB Welcome app loses video while Home Assistant shows a ring, pick a size the app does not use. Default: the first size offered. |
+| Video size taken from a ringing station | A ringing station can offer its camera at several sizes, and the gateway may send each size to only one device. If the ABB Welcome app loses video while Home Assistant shows a ring, pick a size the app does not use. Some sizes may carry no video at all: on one system only 352x288 and 1280x720 did ([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)). Default: the first size offered. |
 | Show the last station screenshot as the camera still image | Turn it off if you do not want an old screenshot shown while the live view connects. The Apple Home doorbell snapshot uses this image too. |
 
 ## Something not working?

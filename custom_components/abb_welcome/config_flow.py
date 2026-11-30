@@ -40,7 +40,6 @@ from .const import (
     CONF_UNLOCK_STRATEGY,
     DEFAULT_ALLOW_PICKUP,
     DEFAULT_CAMERA_STILL_IMAGE,
-    DEFAULT_PREVIEW_BEFORE_ANSWER,
     DEFAULT_RING_VIDEO_SIZE,
     DEFAULT_LAN_RTSP_PORT,
     DEFAULT_LAN_RTSP_PROXY,
@@ -1329,6 +1328,11 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
 
         if user_input is not None:
             data = dict(user_input)
+            # Set by the Ring preview switch, not by this form.
+            if CONF_PREVIEW_BEFORE_ANSWER in self._entry.options:
+                data[CONF_PREVIEW_BEFORE_ANSWER] = self._entry.options[
+                    CONF_PREVIEW_BEFORE_ANSWER
+                ]
             submitted = data
             strategy = str(data.get(CONF_UNLOCK_STRATEGY, ""))
             selected_station = str(data.get(CONF_DEFAULT_UNLOCK_STATION_ID, "")).strip()
@@ -1434,14 +1438,6 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
             ),
             vol.Required(
                 CONF_ALLOW_PICKUP, default=current_allow_pickup
-            ): selector.BooleanSelector(),
-            vol.Required(
-                CONF_PREVIEW_BEFORE_ANSWER,
-                default=bool(
-                    current_options.get(
-                        CONF_PREVIEW_BEFORE_ANSWER, DEFAULT_PREVIEW_BEFORE_ANSWER
-                    )
-                ),
             ): selector.BooleanSelector(),
             vol.Required(
                 CONF_RING_VIDEO_SIZE,

@@ -95,8 +95,8 @@ Live starts with sound unless `start_with_sound` is `false`. If the browser
 refuses to autoplay with sound, the card starts muted and says so; select the
 speaker button to listen.
 
-During a ring, the integration's **Preview a ringing call without answering**
-option also applies to this card. With it enabled, opening Live previews the
+During a ring, the gateway's **Ring preview** switch also applies to this
+card. With it enabled, opening Live previews the
 visitor and starting talkback answers the call. With it disabled, opening Live
 can answer, subject to the integration's pickup settings.
 
