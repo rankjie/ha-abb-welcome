@@ -100,9 +100,37 @@ def test_closing_and_oversized_packets_rejected() -> None:
     assert big.push_rtp(rtsp_server.VIDEO_RTP_CHANNEL, b"x" * (0xFFFF + 1)) is False
 
 
+def test_client_hanging_up_is_not_logged_as_an_error() -> None:
+    # go2rtc closes the connection right after taking a frame (BrokenPipeError).
+    import asyncio
+    from unittest import mock
+
+    class _ClosingWriter:
+        def get_extra_info(self, _name):
+            return ("127.0.0.1", 5000)
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    server = rtsp_server.RtspServer.__new__(rtsp_server.RtspServer)
+    server._sessions = {}
+
+    async def _hang_up(_reader):
+        raise BrokenPipeError(32, "Broken pipe")
+
+    server._read_request = _hang_up
+    with mock.patch.object(rtsp_server._LOGGER, "exception") as logged:
+        asyncio.run(server._handle_connection(object(), _ClosingWriter()))
+    logged.assert_not_called()
+
+
 if __name__ == "__main__":
     test_healthy_connection_writes_framed_packet()
     test_backpressure_drops_without_writing()
     test_recovers_after_consumer_drains()
     test_closing_and_oversized_packets_rejected()
+    test_client_hanging_up_is_not_logged_as_an_error()
     print(f"OK  cap={rtsp_server._MAX_WRITE_BUFFER_BYTES} bytes")

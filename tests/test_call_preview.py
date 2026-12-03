@@ -655,5 +655,32 @@ class TestPreviewOption(unittest.TestCase):
         self.assertEqual(len(self.signals), 2)
 
 
+
+class TestRingFrameNeverDials(unittest.IsolatedAsyncioTestCase):
+    async def test_open_without_a_ringing_call_does_not_dial(self) -> None:
+        # A live frame of a ring must not call the station if the ring ended
+        # between the camera's check and go2rtc opening the stream.
+        _load_submodule("intercom_dialer")
+        mp = _load_submodule("media_pipeline")
+        dialer = mock.AsyncMock()
+        session = mp.StreamSession(
+            dialer=dialer,
+            door=types.SimpleNamespace(name="Door", station_id="door"),
+            gateway_host="127.0.0.1",
+            may_dial=lambda: False,
+        )
+        with mock.patch.object(
+            mp, "best_local_ip_for", return_value="127.0.0.1"
+        ), mock.patch.object(
+            session,
+            "_accept_incoming_call_if_pending",
+            mock.AsyncMock(return_value=None),
+        ):
+            with self.assertRaises(RuntimeError):
+                await session.open()
+        dialer.dial.assert_not_called()
+        self.assertIsNone(session._video_sock)
+
+
 if __name__ == "__main__":
     unittest.main()

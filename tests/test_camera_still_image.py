@@ -27,6 +27,8 @@ class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
         preview_before_answer: bool = True,
         frame=None,
         camera_index=None,
+        statuses=None,
+        go2rtc_available=True,
     ):
         _load_submodule("intercom_dialer")
         _load_submodule("media_pipeline")
@@ -41,12 +43,16 @@ class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.frame_requests = []
+        self.registrations = []
+        # One status per frame request; the last one repeats.
+        statuses = list(statuses or [200 if frame is not None else 500])
 
         class _Resp:
-            status = 200 if frame is not None else 500
+            def __init__(self, status):
+                self.status = status
 
             async def read(self):
-                return frame
+                return frame if self.status == 200 else b""
 
             async def __aenter__(self):
                 return self
@@ -57,7 +63,13 @@ class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
         class _Session:
             def get(self, url, **kwargs):
                 test.frame_requests.append((url, kwargs["params"]))
-                return _Resp()
+                return _Resp(statuses.pop(0) if len(statuses) > 1 else statuses[0])
+
+            def put(self, url, **kwargs):
+                test.registrations.append((url, kwargs["params"]))
+                return _Resp(200)
+
+            patch = put
 
         go2rtc = types.SimpleNamespace(url="http://go2rtc/", session=_Session())
         screenshot = types.SimpleNamespace(event_id="old", image_data=b"jpeg-bytes")
@@ -71,19 +83,25 @@ class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
                 camera_mod.DOMAIN: {
                     _ENTRY_ID: {
                         "coordinator": coordinator,
+                        # The live frame is opt-in; tests that check it is
+                        # off pass ring_live_still=False.
+                        "ring_live_still": True,
                         **entry_options,
                     }
                 },
-                "go2rtc": go2rtc,
+                **({"go2rtc": go2rtc} if go2rtc_available else {}),
             }
         )
         cam._entry_id = _ENTRY_ID
         cam._door = types.SimpleNamespace(station_id=_STATION_ID, name="Klatka")
         cam._stream_name = "abb_klatka"
+        cam._attr_name = "Klatka"
+        cam._rtsp = types.SimpleNamespace(url="rtsp://127.0.0.1:18554/abb_klatka")
         cam._camera_index = camera_index
 
         class _StreamCoordinator:
             has_pending_call = property(lambda _self: test.ringing)
+            ring_frame_requests = 0
 
         cam._coordinator = _StreamCoordinator()
         cam._coordinator.previewing = previewing
@@ -109,6 +127,35 @@ class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(await cam.async_camera_image(), b"jpeg-bytes")
         self.assertEqual(self.frame_requests, [])
+
+    async def test_no_frame_unless_the_live_still_is_turned_on(self) -> None:
+        # A preview can take video away from the ABB app (#52), so a still
+        # starts one only when the user opted in.
+        for kwargs in ({"ringing": True}, {"previewing": True}):
+            cam = self._camera(
+                {"ring_live_still": False}, frame=b"live-frame", **kwargs
+            )
+            self.assertEqual(await cam.async_camera_image(), b"jpeg-bytes")
+            self.assertEqual(self.frame_requests, [])
+
+    async def test_stream_forgotten_by_go2rtc_is_registered_again(self) -> None:
+        # A restarted go2rtc answers 404 until the stream is registered again.
+        cam = self._camera({}, ringing=True, frame=b"live-frame", statuses=[404, 200])
+        self.assertEqual(await cam.async_camera_image(), b"live-frame")
+        self.assertEqual(len(self.registrations), 1)
+        self.assertEqual(len(self.frame_requests), 2)
+
+    async def test_registers_again_only_once(self) -> None:
+        cam = self._camera({}, ringing=True, frame=b"live-frame", statuses=[404])
+        self.assertIsNone(await cam.async_camera_image())
+        self.assertEqual(len(self.registrations), 1)
+        self.assertEqual(len(self.frame_requests), 2)
+
+    async def test_screenshot_during_a_ring_without_go2rtc(self) -> None:
+        cam = self._camera(
+            {}, ringing=True, frame=b"live-frame", go2rtc_available=False
+        )
+        self.assertEqual(await cam.async_camera_image(), b"jpeg-bytes")
 
     async def test_no_old_screenshot_when_the_live_frame_fails(self) -> None:
         cam = self._camera({}, ringing=True, frame=None)

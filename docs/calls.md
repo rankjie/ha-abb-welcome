@@ -71,6 +71,14 @@ Home Assistant got video only at 1280x720 when the app was first
 on the Home Assistant side. If the app's picture matters more to you during a
 ring, leave the switch off.
 
+The portal delivers a ring's screenshot about 30 s late, so until then the
+camera still shows the previous visitor. With the **Live still** switch
+(`switch.<gateway>_live_still`) also turned on, the still during a previewed
+ring is a live frame, and it stays the still until the ring's screenshot
+arrives. Every still request during a ring (notification images, dashboard
+thumbnails, the Apple Home doorbell snapshot) then starts a preview, so the
+warning above applies to every ring. It is off by default.
+
 This only applies to a ringing call. Opening the camera outside a ring still
 places a call to the door station.
 

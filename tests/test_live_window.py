@@ -86,6 +86,7 @@ def modules(monkeypatch):
             "DEFAULT_ALLOW_PICKUP": True,
             "DEFAULT_CAMERA_STILL_IMAGE": True,
             "DEFAULT_PREVIEW_BEFORE_ANSWER": False,
+            "DEFAULT_RING_LIVE_STILL": False,
         },
         f"{_PACKAGE}.redaction": {"get_redacting_logger": logging.getLogger},
     }

@@ -1020,6 +1020,7 @@ class StreamSession:
         incoming_listener: Any | None = None,
         pickup_allowed: Callable[[], bool] | None = None,
         preview_incoming: Callable[[], bool] | None = None,
+        may_dial: Callable[[], bool] | None = None,
         on_call_ended: Callable[[str, str], None] | None = None,
         on_video_packet: Callable[[bytes], None] | None = None,
         on_audio_packet: Callable[[bytes], None] | None = None,
@@ -1031,6 +1032,7 @@ class StreamSession:
         self._incoming_listener = incoming_listener
         self._pickup_allowed = pickup_allowed
         self._preview_incoming = preview_incoming
+        self._may_dial = may_dial
         self._on_call_ended = on_call_ended
         self._on_video_packet = on_video_packet
         self._on_audio_packet = on_audio_packet
@@ -1232,6 +1234,8 @@ class StreamSession:
                 video_port=offer_video_port,
             )
             accepted_incoming = call is not None
+            if call is None and self._may_dial and not self._may_dial():
+                raise RuntimeError("no ringing call to preview; not dialing")
             if call is None:
                 _LOGGER.info(
                     "[abb] media: dialing gateway for door=%s media_ip=%s "
