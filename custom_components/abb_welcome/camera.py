@@ -394,10 +394,9 @@ class StationStreamCoordinator:
         self._talkback_owner = ""
         self._stream_generation = 0
         self._state_callbacks: list[Callable[[], None]] = []
-        # Live frames of a ring in flight: their stream may only take the ring,
-        # never dial the station if the ring ended meanwhile.
-        # shortcut: blocks every opener on this station while a frame is in
-        # flight (<=10 s); scope it to the frame's RTSP session if users hit it.
+        # Ring frames in flight: their stream may take the ring, never dial.
+        # shortcut: blocks every opener on this station (<=10 s); scope it to
+        # the frame's RTSP session if users hit it.
         self.ring_frame_requests = 0
         self.session = StreamSession(
             dialer=dialer,
@@ -1433,10 +1432,8 @@ class ABBWelcomeCamera(Camera):
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         if self._live_frame_allowed():
-            # The portal screenshot of a ring arrives about 30 s late, so until
-            # then the last screenshot shows an earlier visitor. A live frame
-            # of the ring shows who is ringing now; without one there is no
-            # still rather than a wrong one.
+            # The ring's portal screenshot arrives ~30 s late: show who rings
+            # now, or nothing rather than an earlier visitor.
             frame = await self._live_frame()
             if frame is not None:
                 self._ring_frame = frame
@@ -1445,8 +1442,7 @@ class ABBWelcomeCamera(Camera):
         if not is_camera_still_image_enabled(self.hass, self._entry_id):
             return None
         if self._ring_frame is not None:
-            # Until the portal delivers a screenshot newer than the last live
-            # frame, that frame is the newest picture of this station.
+            # Newest picture until the portal delivers a newer screenshot.
             if self._screenshot_event_id() == self._ring_frame_replaces:
                 return self._ring_frame
             self._ring_frame = None
@@ -1458,23 +1454,18 @@ class ABBWelcomeCamera(Camera):
         return snapshot.event_id if snapshot else None
 
     def _live_frame_allowed(self) -> bool:
-        # Only during this station's own unanswered ring: once the ring is
-        # over, opening the stream would call the door station. A ring that
-        # is already previewed has left the pending INVITEs but still rings.
-        # Opt-in: the preview a still starts can cost the ABB app its video (#52).
+        # Only during this station's own ring: after it, opening the stream
+        # would dial the station.
         if not is_ring_live_still_enabled(self.hass, self._entry_id):
             return False
-        # Without go2rtc there is no live frame; keep the portal screenshot.
         if _go2rtc_url(self.hass) is None:
             return False
         if not self._stream_allowed():
             return False
         if self._coordinator.previewing:
             return True
-        # Opening the stream on a pending ring answers it unless the options
-        # say to only preview it, and a still must never answer the door. Only
-        # the default camera takes the ring: a sub-camera finding the INVITE
-        # already taken would dial the station instead.
+        # A pending ring may only be previewed, never answered, and only by
+        # the default camera: a sub-camera would dial instead.
         return (
             self._camera_index is None
             and is_preview_before_answer(self.hass, self._entry_id)

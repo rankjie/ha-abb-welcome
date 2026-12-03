@@ -61,7 +61,6 @@ CONF_PREVIEW_BEFORE_ANSWER = "preview_before_answer"
 DEFAULT_PREVIEW_BEFORE_ANSWER = False
 CONF_CAMERA_STILL_IMAGE = "camera_still_image"
 DEFAULT_CAMERA_STILL_IMAGE = True
-# Off by default: on some gateways a preview takes video away from the ABB app (#52).
 CONF_RING_LIVE_STILL = "ring_live_still"
 DEFAULT_RING_LIVE_STILL = False
 # Video size HA accepts when a ringing station offers several. "first" takes

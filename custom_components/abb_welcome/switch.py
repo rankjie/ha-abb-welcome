@@ -259,8 +259,8 @@ class ABBRingPreviewSwitch(SwitchEntity):
 class ABBLiveStillSwitch(SwitchEntity):
     """Per-gateway switch: a previewed ring's still is a live frame.
 
-    Off by default: each still request during a ring starts a preview, which
-    on some systems takes the video away from the ABB Welcome app (#52).
+    Off by default: each still starts a preview, which on some systems takes
+    the video away from the ABB Welcome app (#52).
     """
 
     _attr_has_entity_name = True
