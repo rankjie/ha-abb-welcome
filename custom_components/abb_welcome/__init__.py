@@ -15,6 +15,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.components import persistent_notification
 from homeassistant.helpers.service import async_register_admin_service
@@ -1288,7 +1289,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
             schema=vol.Schema(
                 {
                     vol.Optional("entry_id"): str,
-                    vol.Optional("station_id"): str,
+                    vol.Optional("station_id"): cv.string,
                     vol.Optional("duration"): vol.All(
                         vol.Coerce(float), vol.Range(min=5, max=600)
                     ),
@@ -1299,7 +1300,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
     talk_target_schema = {
         vol.Optional("entry_id"): str,
         vol.Optional("entity_id"): vol.Any(str, [str]),
-        vol.Optional("station_id"): str,
+        vol.Optional("station_id"): cv.string,
         vol.Optional("talkback_session_id"): str,
         vol.Optional("session_id"): str,
     }

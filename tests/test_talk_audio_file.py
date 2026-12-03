@@ -691,6 +691,7 @@ class TestTalkAudioFileAllowlistAndRegistration(unittest.IsolatedAsyncioTestCase
         namespace: dict[str, object] = {
             "DOMAIN": "abb_welcome",
             "vol": vol,
+            "cv": types.SimpleNamespace(string=vol.Coerce(str)),
             "HomeAssistantError": _TestHomeAssistantError,
             "callback": lambda fn: fn,
             "DEFAULT_MESSAGE_DIAGNOSTICS_SECONDS": 300,
