@@ -17,6 +17,9 @@ or be accepted by a stream consumer.
 
 ``Ring preview`` chooses what opening the camera does to a ringing call:
 on previews it without answering, off answers it.
+
+``Live still`` makes a previewed ring's camera still a live frame instead of
+the previous visitor's screenshot.
 """
 
 from __future__ import annotations
@@ -32,8 +35,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_ALLOW_PICKUP,
     CONF_PREVIEW_BEFORE_ANSWER,
+    CONF_RING_LIVE_STILL,
     DEFAULT_ALLOW_PICKUP,
     DEFAULT_PREVIEW_BEFORE_ANSWER,
+    DEFAULT_RING_LIVE_STILL,
 )
 from .device import gateway_device_info
 from .redaction import get_redacting_logger
@@ -45,8 +50,10 @@ from .streaming_state import (
     get_state,
     is_pickup_allowed,
     is_preview_before_answer,
+    is_ring_live_still_enabled,
     set_pickup_allowed,
     set_preview_before_answer,
+    set_ring_live_still,
     signal_armed_changed,
     signal_pickup_allowed_changed,
     signal_preview_before_answer_changed,
@@ -67,8 +74,20 @@ async def async_setup_entry(
             ABBStreamingArmedSwitch(hass, entry),
             ABBAllowPickupSwitch(hass, entry),
             ABBRingPreviewSwitch(hass, entry),
+            ABBLiveStillSwitch(hass, entry),
         ]
     )
+
+
+@callback
+def _store_option(
+    hass: HomeAssistant, entry: ConfigEntry, key: str, default: bool, enabled: bool
+) -> None:
+    """Keep a switch's setting in the entry options so it survives restarts."""
+    if entry.options.get(key, default) != enabled:
+        hass.config_entries.async_update_entry(
+            entry, options={**dict(entry.options), key: enabled}
+        )
 
 
 class ABBStreamingArmedSwitch(SwitchEntity):
@@ -177,14 +196,9 @@ class ABBAllowPickupSwitch(SwitchEntity):
 
     def _set_allowed(self, allowed: bool) -> None:
         set_pickup_allowed(self.hass, self._entry.entry_id, allowed)
-        if self._entry.options.get(CONF_ALLOW_PICKUP, DEFAULT_ALLOW_PICKUP) != allowed:
-            self.hass.config_entries.async_update_entry(
-                self._entry,
-                options={
-                    **dict(self._entry.options),
-                    CONF_ALLOW_PICKUP: allowed,
-                },
-            )
+        _store_option(
+            self.hass, self._entry, CONF_ALLOW_PICKUP, DEFAULT_ALLOW_PICKUP, allowed
+        )
         self.async_write_ha_state()
 
 
@@ -232,15 +246,51 @@ class ABBRingPreviewSwitch(SwitchEntity):
 
     def _set_enabled(self, enabled: bool) -> None:
         set_preview_before_answer(self.hass, self._entry.entry_id, enabled)
-        stored = self._entry.options.get(
-            CONF_PREVIEW_BEFORE_ANSWER, DEFAULT_PREVIEW_BEFORE_ANSWER
+        _store_option(
+            self.hass,
+            self._entry,
+            CONF_PREVIEW_BEFORE_ANSWER,
+            DEFAULT_PREVIEW_BEFORE_ANSWER,
+            enabled,
         )
-        if stored != enabled:
-            self.hass.config_entries.async_update_entry(
-                self._entry,
-                options={
-                    **dict(self._entry.options),
-                    CONF_PREVIEW_BEFORE_ANSWER: enabled,
-                },
-            )
+        self.async_write_ha_state()
+
+
+class ABBLiveStillSwitch(SwitchEntity):
+    """Per-gateway switch: a previewed ring's still is a live frame.
+
+    Off by default: each still starts a preview, which on some systems takes
+    the video away from the ABB Welcome app (#52).
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Live still"
+    _attr_icon = "mdi:camera-image"
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self._entry = entry
+        gateway_uuid = entry.data.get("gateway_uuid", "unknown")
+        self._attr_unique_id = f"{gateway_uuid}_live_still"
+        self._attr_device_info = gateway_device_info(entry.data)
+
+    @property
+    def is_on(self) -> bool:
+        return is_ring_live_still_enabled(self.hass, self._entry.entry_id)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self._set_enabled(True)
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self._set_enabled(False)
+
+    def _set_enabled(self, enabled: bool) -> None:
+        set_ring_live_still(self.hass, self._entry.entry_id, enabled)
+        _store_option(
+            self.hass,
+            self._entry,
+            CONF_RING_LIVE_STILL,
+            DEFAULT_RING_LIVE_STILL,
+            enabled,
+        )
         self.async_write_ha_state()

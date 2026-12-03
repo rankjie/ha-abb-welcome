@@ -359,8 +359,9 @@ class RtspServer:
                     writer, write_lock, 501, "Not Implemented",
                     {"CSeq": cseq},
                 )
-        except (asyncio.IncompleteReadError, ConnectionResetError, ConnectionAbortedError):
-            pass
+        except (asyncio.IncompleteReadError, ConnectionError) as err:
+            # A client may hang up mid-stream (go2rtc does after taking a frame).
+            _LOGGER.debug("[abb-rtsp] %s closed: %r", peer, err)
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("[abb-rtsp] connection error: %s", err)
         finally:

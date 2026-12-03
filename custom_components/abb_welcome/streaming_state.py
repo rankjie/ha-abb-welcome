@@ -35,6 +35,7 @@ from .const import (
     DEFAULT_ALLOW_PICKUP,
     DEFAULT_CAMERA_STILL_IMAGE,
     DEFAULT_PREVIEW_BEFORE_ANSWER,
+    DEFAULT_RING_LIVE_STILL,
     DOMAIN,
 )
 from .redaction import get_redacting_logger
@@ -132,6 +133,18 @@ def is_camera_still_image_enabled(hass: HomeAssistant, entry_id: str) -> bool:
             "camera_still_image", DEFAULT_CAMERA_STILL_IMAGE
         )
     )
+
+
+def is_ring_live_still_enabled(hass: HomeAssistant, entry_id: str) -> bool:
+    """Return whether a ringing station's still may be a live frame."""
+    return bool(
+        _entry_bucket(hass, entry_id).get("ring_live_still", DEFAULT_RING_LIVE_STILL)
+    )
+
+
+def set_ring_live_still(hass: HomeAssistant, entry_id: str, enabled: bool) -> None:
+    """Set whether a ringing station's still may be a live frame."""
+    _entry_bucket(hass, entry_id)["ring_live_still"] = bool(enabled)
 
 
 def is_stream_allowed(
