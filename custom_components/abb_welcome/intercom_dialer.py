@@ -391,7 +391,8 @@ DIAL_HOLDOFF_MAX = 15.0
 
 
 class GatewayBusyError(RuntimeError):
-    """A dial was withheld because the gateway just ended or refused a call."""
+    """A dial was withheld: the gateway just ended or refused a call, or a
+    live frame of a ring must not dial the station."""
 
 
 @dataclass

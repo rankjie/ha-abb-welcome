@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from .intercom_dialer import (
     CallState,
     Door,
+    GatewayBusyError,
     IntercomDialer,
     MediaDescription,
     MediaEncryptionKeys,
@@ -1235,7 +1236,7 @@ class StreamSession:
             )
             accepted_incoming = call is not None
             if call is None and self._may_dial and not self._may_dial():
-                raise RuntimeError("no ringing call to preview; not dialing")
+                raise GatewayBusyError("no ringing call to preview; not dialing")
             if call is None:
                 _LOGGER.info(
                     "[abb] media: dialing gateway for door=%s media_ip=%s "

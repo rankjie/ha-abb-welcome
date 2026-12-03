@@ -676,7 +676,7 @@ class TestRingFrameNeverDials(unittest.IsolatedAsyncioTestCase):
             "_accept_incoming_call_if_pending",
             mock.AsyncMock(return_value=None),
         ):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(mp.GatewayBusyError):
                 await session.open()
         dialer.dial.assert_not_called()
         self.assertIsNone(session._video_sock)
