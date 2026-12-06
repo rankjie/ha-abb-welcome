@@ -982,6 +982,14 @@ class SIPClient:
             index=index,
         )
 
+    def opens_without_call(self, door: Mapping[str, object]) -> bool:
+        """Return whether unlock_door sends a plain MESSAGE, with no call first."""
+        try:
+            spec = self._normalize_door(door, None)
+        except ValueError:
+            return False
+        return self._dtmf_info_body(spec) is None and self._use_fast_route(spec)
+
     def _use_fast_route(self, door: DoorSpec) -> bool:
         # MRANGE's second-lock command is verified only inside a targeted call.
         if door.unlock_body == "a":

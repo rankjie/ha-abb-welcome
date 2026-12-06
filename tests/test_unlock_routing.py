@@ -122,3 +122,13 @@ def test_web_admin_legacy_hybrid_still_uses_first_stored_door() -> None:
     )
     assert client._use_fast_route(client._normalize_door(BACK, None)) is True
     assert client._use_fast_route(client._normalize_door(FRONT, None)) is False
+
+
+def test_only_a_plain_message_door_opens_without_a_call() -> None:
+    hybrid = _client([BACK, FRONT], strategy="hybrid", default="station-front")
+    assert hybrid.opens_without_call(FRONT) is True
+    assert hybrid.opens_without_call(BACK) is False
+    assert _client([FRONT], strategy="standard").opens_without_call(FRONT) is False
+
+    hybrid._dtmf_unlock_code = "1234"
+    assert hybrid.opens_without_call(FRONT) is False

@@ -281,11 +281,15 @@ class _Dialer:
 
 
 class _SipClient:
-    def __init__(self):
+    def __init__(self, without_call=False):
         self.unlocks = []
+        self.without_call = without_call
 
     def door_station_id(self, door):
         return door["station_id"]
+
+    def opens_without_call(self, door):
+        return self.without_call
 
     def dtmf_unlock(self, door, body):
         return None
@@ -310,9 +314,9 @@ class _ButtonHass:
         return func(*args)
 
 
-def _ring_only_button(module, listener=None, dialer=None):
+def _ring_only_button(module, listener=None, dialer=None, without_call=False):
     (door,) = const.doors_with_ring_station(_entry_data(), "100000001")
-    sip_client = _SipClient()
+    sip_client = _SipClient(without_call)
     button = module.ABBWelcomeRingOnlyDoorButton(sip_client, door, "gw", "entry", {})
     button.hass = _ButtonHass(module, listener, dialer)
     button._door_call_entry_id = "entry"
@@ -343,6 +347,16 @@ def test_ring_only_door_opens_with_the_fast_route_during_its_call(
     assert button.available is True
     asyncio.run(button.async_press())
     assert sip_client.unlocks == [("100000001", None, True)]
+
+
+def test_ring_only_door_opened_by_a_plain_message_stays_available(button_module):
+    button, sip_client = _ring_only_button(
+        button_module, _Listener(), _Dialer(), without_call=True
+    )
+
+    assert button.available is True
+    asyncio.run(button.async_press())
+    assert sip_client.unlocks == [("100000001", None, False)]
 
 
 def test_door_call_poll_stops_and_refreshes_once_the_call_ends(button_module):

@@ -181,7 +181,9 @@ class ABBWelcomeRingOnlyDoorButton(DoorCallStateMixin, ABBWelcomeDoorButton):
     """Door button that works only while its door rings or is in a call.
 
     Its panel rejects a call that HA starts, so outside the door's own call
-    the button is unavailable instead of failing on every press.
+    the button is unavailable instead of failing on every press. A door the
+    unlock strategy opens with a plain MESSAGE (Hybrid's physical default, or
+    Fast) needs no call and stays available.
     """
 
     async def async_added_to_hass(self) -> None:
@@ -193,10 +195,21 @@ class ABBWelcomeRingOnlyDoorButton(DoorCallStateMixin, ABBWelcomeDoorButton):
 
     @property
     def available(self) -> bool:
-        return self.door_call_is_active
+        return self.door_call_is_active or self._sip_client.opens_without_call(
+            self._door
+        )
 
     async def async_press(self) -> None:
         if not self.door_call_is_active:
+            if self._sip_client.opens_without_call(self._door):
+                success = await self.hass.async_add_executor_job(
+                    self._sip_client.unlock_door, self._door
+                )
+                if not success:
+                    raise HomeAssistantError(
+                        f"Failed to unlock door: {self._attr_name}"
+                    )
+                return
             raise HomeAssistantError(
                 f"{self._attr_name} opens only while it rings or during its call"
             )

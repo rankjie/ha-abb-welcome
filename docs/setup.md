@@ -95,7 +95,10 @@ works only during its own call: while it rings, or while Home Assistant holds
 the call it answered (with **Allow pickup** on). Outside that call its door
 button is unavailable and its camera refuses to stream, instead of failing
 on every attempt. During the ring the door button opens the door the way the
-panel's own unlock key does. The camera's `ring_only` and `door_call_active`
+panel's own unlock key does. A door that the unlock strategy opens with a
+plain `MESSAGE` and no call (Hybrid's physical default door) keeps its button
+available outside a call; whether the panel acts on that message without a
+call depends on the panel. The camera's `ring_only` and `door_call_active`
 attributes show this state.
 
 Learned doors are stored with the entry and survive restarts. Rename them in
