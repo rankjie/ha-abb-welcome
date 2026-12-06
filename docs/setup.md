@@ -75,6 +75,30 @@ the initial certificate request and the password is not stored. The recovery
 screen also provides an explicitly confirmed discard path for clients that have
 already been removed/unpaired.
 
+## Wi-Fi indoor station without listed outdoor stations
+
+An IP gateway lists its outdoor stations in the pairing record it sends
+through MyBuildings. Some M2240x Wi-Fi indoor stations on a 2-wire bus, with no
+IP gateway, list none: pairing then finishes with **Doors discovered (0)**.
+The integration cannot ask the panel for them, so it learns them from rings.
+
+1. Finish setup. The device gets an **Open door** placeholder button. Pressing
+   it fails with a request to ring the doorbell first.
+2. Ring the doorbell at each outdoor station once. The ring is reported as
+   usual, and the station's SIP user from that call (for example
+   `100000001`) becomes a door named **Door (100000001)**.
+3. When the call has ended, the entry reloads: the placeholder goes, and each
+   learned station gets its door button, camera and ring entities.
+
+Learned doors are stored with the entry and survive restarts. Rename them in
+Home Assistant as usual. To forget them, delete the entry and pair again. An
+entry whose pairing record lists any outdoor station never learns doors this
+way.
+
+Before relying on several doors, check the log line
+`discovered outdoor station from incoming call: user=…` for each physical
+door: each must ring with its own SIP user.
+
 ## Busch-Jaeger IP touch 7
 
 For a **Busch-Jaeger IP touch 7** (firmware 3.08) with a Smart Access Point

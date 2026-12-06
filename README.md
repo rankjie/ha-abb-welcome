@@ -55,6 +55,10 @@ If setup fails, the error page ends with a **Debug report** box. Paste it into a
 [GitHub issue](https://github.com/rankjie/ha-abb-welcome/issues). More detail,
 including notes for the IP touch 7, is in [Setup and pairing](docs/setup.md).
 
+If an M2240x Wi-Fi indoor station pairs with **0 doors**, ring the doorbell at
+each outdoor station once: Home Assistant learns the door from that call. See
+[Wi-Fi indoor station without listed outdoor stations](docs/setup.md#wi-fi-indoor-station-without-listed-outdoor-stations).
+
 ## Use it
 
 ### Open a door

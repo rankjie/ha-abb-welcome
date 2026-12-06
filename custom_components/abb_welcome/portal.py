@@ -808,6 +808,16 @@ def acl_system_type(payload: str) -> str:
     return config.get("network", "systemtype", fallback="").strip()
 
 
+def acl_local_id(payload: str) -> str:
+    """Return the ``[network] localid`` of an ACL-update payload, or ""."""
+    config = configparser.ConfigParser(interpolation=None)
+    try:
+        config.read_string("\n".join(payload.splitlines()[1:]).replace("\x00", ""))
+    except configparser.Error:
+        return ""
+    return config.get("network", "localid", fallback="").strip()
+
+
 def acl_client_permissions(payload: str, sip_username: str) -> dict[str, str]:
     """Return ``yes``/``no``/``unknown`` for each of ``CLIENT_PERMISSION_KEYS``.
 
@@ -831,7 +841,9 @@ def parse_acl_update(
     """Decode an ACL-update payload.
 
     Returns ``(sip_password, sip_domain, doors)`` where each door includes
-    ``name``, ``address``, ``station_id``, and optional station metadata.  If
+    ``name``, ``address``, ``station_id``, and optional station metadata.
+    ``doors`` may be empty: an app-managed Wi-Fi indoor station without an IP
+    gateway lists no outdoor stations in its ACL.  If
     the ACL provides ``[network] localid``, it is copied to every door as
     ``local_id`` because the official app uses it as the SIP target's display
     name.
@@ -915,8 +927,11 @@ def parse_acl_update(
     for d in doors:
         _log(logging.DEBUG, "  door metadata redacted")
 
-    if not sip_domain or not doors:
-        raise PortalError("ACL-update payload missing network domain or doors")
+    # M2240x Wi-Fi indoor stations without an IP gateway publish no
+    # [outdoorstation_*] sections; their doors are learned from the first
+    # ring of each station instead.
+    if not sip_domain:
+        raise PortalError("ACL-update payload missing network domain")
     return sip_password, sip_domain, doors
 
 

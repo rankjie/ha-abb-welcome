@@ -7,9 +7,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, learns_doors_from_ring
 from .coordinator import ABBWelcomeCoordinator
 from .device import gateway_device_info
 from .redaction import get_redacting_logger
@@ -74,6 +75,18 @@ async def async_setup_entry(
         entities.append(
             ABBWelcomeRefreshButton(coordinator, gateway_uuid, device_info)
         )
+    if learns_doors_from_ring(entry.data):
+        pending_unique_id = f"{gateway_uuid}_{PENDING_DOOR_KEY}"
+        if not doors:
+            entities.append(
+                ABBWelcomePendingDoorButton(pending_unique_id, device_info)
+            )
+        else:
+            # The first learned door replaces the placeholder.
+            registry = async_get_entity_registry(hass)
+            stale = registry.async_get_entity_id("button", DOMAIN, pending_unique_id)
+            if stale is not None:
+                registry.async_remove(stale)
     async_add_entities(entities)
 
 
@@ -155,6 +168,27 @@ class ABBWelcomeDoorButton(ButtonEntity):
             return None
         return await dialer.send_unlock_message(
             message.station_id, message.target_uri, message.body
+        )
+
+
+PENDING_DOOR_KEY = "door_pending_ring"
+
+
+class ABBWelcomePendingDoorButton(ButtonEntity):
+    """Placeholder until a ring teaches HA the first outdoor station."""
+
+    _attr_icon = "mdi:door-closed-lock"
+    _attr_has_entity_name = True
+    _attr_name = "Open door"
+
+    def __init__(self, unique_id: str, device_info) -> None:
+        self._attr_unique_id = unique_id
+        self._attr_device_info = device_info
+
+    async def async_press(self) -> None:
+        raise HomeAssistantError(
+            "No outdoor station discovered yet — ring the doorbell once so the "
+            "panel can learn its SIP address, then try again."
         )
 
 

@@ -1,5 +1,6 @@
 """ABB Welcome integration — LAN door unlock + cloud event history via SIP."""
 
+import asyncio
 import base64
 import binascii
 import json
@@ -50,6 +51,7 @@ from .const import (
     TOPOLOGY_REFRESH_ACTION_ERROR,
     TOPOLOGY_REFRESH_ACTION_REFRESH,
     TOPOLOGY_REFRESH_ACTION_SKIP,
+    doors_with_ring_station,
     gateway_capabilities,
     gateway_profile,
     normalized_unlock_routing,
@@ -465,6 +467,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         def _on_ring(call: IncomingCall) -> None:
             station_id = call.caller_user
+            learned = doors_with_ring_station(entry.data, station_id)
+            if learned is not None:
+                _learn_door_from_ring(hass, entry, entry_data, learned)
+                door_names[station_id] = str(learned[-1]["name"])
             station = door_names.get(station_id, "")
             payload = {
                 "caller_uri": call.caller_uri,
@@ -907,6 +913,55 @@ async def _async_refresh_doors_for_entry(
 
 # Seconds between retries of a failed startup refresh; the last one repeats.
 _TOPOLOGY_RETRY_DELAYS = (60, 300, 900, 3600)
+
+
+_LEARNED_DOOR_RELOAD_DELAY = 5
+_LEARNED_DOOR_RELOAD_MAX_WAIT = 180
+
+
+def _learn_door_from_ring(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    entry_data: dict,
+    doors: list[dict],
+) -> None:
+    """Store a door learned from a ring and reload once its call has ended."""
+    door = doors[-1]
+    _LOGGER.warning(
+        "[abb] discovered outdoor station from incoming call: user=%s "
+        "(door %d of an entry whose ACL lists none)",
+        door["station_id"],
+        len(doors),
+    )
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "doors": doors})
+    _fire_discovery_changed(
+        hass, entry, reason="door_learned", station_id=door["station_id"]
+    )
+    if entry_data.get("learned_door_reload_pending"):
+        return
+    entry_data["learned_door_reload_pending"] = True
+
+    async def _reload_when_idle() -> None:
+        # Reloading tears down the SIP listener and any stream, so let the
+        # ring that taught us the door (and a call answered from it) finish.
+        await asyncio.sleep(_LEARNED_DOOR_RELOAD_DELAY)
+        waited = _LEARNED_DOOR_RELOAD_DELAY
+        while waited < _LEARNED_DOOR_RELOAD_MAX_WAIT:
+            listener = entry_data.get("sip_listener")
+            dialer = entry_data.get("intercom_dialer")
+            if not (
+                getattr(listener, "has_calls_in_progress", False)
+                or getattr(dialer, "in_call", False)
+            ):
+                break
+            await asyncio.sleep(_LEARNED_DOOR_RELOAD_DELAY)
+            waited += _LEARNED_DOOR_RELOAD_DELAY
+        _LOGGER.info("[abb] reloading to add the door(s) learned from rings")
+        hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
+
+    entry.async_create_background_task(
+        hass, _reload_when_idle(), "abb_welcome_learned_door_reload"
+    )
 
 
 def _schedule_topology_retry(hass: HomeAssistant, entry: ConfigEntry) -> None:

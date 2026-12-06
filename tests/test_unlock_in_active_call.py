@@ -397,6 +397,7 @@ def button_module():
             "HomeAssistantError": type("HomeAssistantError", (Exception,), {})
         },
         "homeassistant.helpers.entity_platform": {"AddEntitiesCallback": object},
+        "homeassistant.helpers.entity_registry": {"async_get": lambda hass: None},
         f"{_PACKAGE}.coordinator": {"ABBWelcomeCoordinator": object},
         f"{_PACKAGE}.device": {"gateway_device_info": lambda data: {}},
     }

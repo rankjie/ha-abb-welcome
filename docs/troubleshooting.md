@@ -10,6 +10,9 @@
   ABB Welcome setup again and choose the app-managed profile; Home Assistant
   offers to resume the saved identity, which resends the pairing request
   without creating another MyBuildings client.
+- **Setup finished with 0 doors** (app-managed device): the device lists no
+  outdoor stations. Ring the doorbell at each outdoor station once; see
+  [Wi-Fi indoor station without listed outdoor stations](setup.md#wi-fi-indoor-station-without-listed-outdoor-stations).
 - **Any setup failure**: the error page ends with a **Debug report** box holding
   the setup's DEBUG log with passwords, IPs, UUIDs and certificates redacted.
   Copy the whole box into a GitHub issue.
