@@ -265,3 +265,12 @@ def doors_with_ring_station(
     if local_id:
         door["local_id"] = local_id
     return [*doors, door]
+
+
+def door_requires_ring(door: Mapping[str, object]) -> bool:
+    """Return whether this door accepts calls and unlocks only during a ring.
+
+    The Wi-Fi indoor stations whose doors are learned from rings reject a
+    call that HA starts, so live view and opening need the door's own call.
+    """
+    return isinstance(door, Mapping) and door.get(DOOR_LEARNED_FROM_RING) is True

@@ -195,7 +195,10 @@ def button_module(monkeypatch):
         "homeassistant.const": {
             "EntityCategory": types.SimpleNamespace(DIAGNOSTIC="diagnostic")
         },
-        "homeassistant.core": {"HomeAssistant": object},
+        "homeassistant.core": {"HomeAssistant": object, "callback": lambda f: f},
+        "homeassistant.helpers.dispatcher": {
+            "async_dispatcher_connect": lambda *args: (lambda: None)
+        },
         "homeassistant.exceptions": {
             "HomeAssistantError": type("HomeAssistantError", (Exception,), {})
         },
@@ -245,10 +248,118 @@ def test_learned_doors_replace_the_placeholder(button_module):
 
     buttons = _setup_buttons(button_module, data)
 
-    assert [type(b).__name__ for b in buttons] == ["ABBWelcomeDoorButton"] * 2
+    assert [type(b).__name__ for b in buttons] == ["ABBWelcomeRingOnlyDoorButton"] * 2
     assert [b._attr_name for b in buttons] == ["Door (100000001)", "Door (100000002)"]
     assert [b._attr_unique_id for b in buttons] == ["gw_100000001", "gw_100000002"]
     assert registry.removed == ["button.open_door"]
+
+
+# --- Ring-only doors: controls follow the door's own call -------------------
+
+
+def test_only_learned_doors_require_a_ring():
+    (learned,) = const.doors_with_ring_station(_entry_data(), "100000001")
+    assert const.door_requires_ring(learned)
+    assert not const.door_requires_ring({"name": "Front", "station_id": "100000001"})
+    assert not const.door_requires_ring(None)
+
+
+class _Listener:
+    def __init__(self, stations=()):
+        self.stations = set(stations)
+
+    def has_call_with_station(self, station_id):
+        return station_id in self.stations
+
+
+class _Dialer:
+    def __init__(self, station=None):
+        self.station = station
+
+    def in_call_with(self, station_id):
+        return station_id == self.station
+
+
+class _SipClient:
+    def __init__(self):
+        self.unlocks = []
+
+    def door_station_id(self, door):
+        return door["station_id"]
+
+    def dtmf_unlock(self, door, body):
+        return None
+
+    def invite_route_message(self, door, body):
+        return None
+
+    def unlock_door(self, door, body=None, *, force_fast=False):
+        self.unlocks.append((door["station_id"], body, force_fast))
+        return True
+
+
+class _ButtonHass:
+    def __init__(self, module, listener=None, dialer=None):
+        self.data = {
+            module.DOMAIN: {
+                "entry": {"sip_listener": listener, "intercom_dialer": dialer}
+            }
+        }
+
+    async def async_add_executor_job(self, func, *args):
+        return func(*args)
+
+
+def _ring_only_button(module, listener=None, dialer=None):
+    (door,) = const.doors_with_ring_station(_entry_data(), "100000001")
+    sip_client = _SipClient()
+    button = module.ABBWelcomeRingOnlyDoorButton(sip_client, door, "gw", "entry", {})
+    button.hass = _ButtonHass(module, listener, dialer)
+    button._door_call_entry_id = "entry"
+    return button, sip_client
+
+
+def test_ring_only_door_is_unavailable_and_refuses_without_a_call(button_module):
+    button, sip_client = _ring_only_button(
+        button_module, _Listener({"100000002"}), _Dialer()
+    )
+
+    assert button.available is False
+    with pytest.raises(Exception, match="opens only while it rings") as err:
+        asyncio.run(button.async_press())
+    assert type(err.value).__name__ == "HomeAssistantError"
+    assert sip_client.unlocks == []
+
+
+@pytest.mark.parametrize(
+    ("listener", "dialer"),
+    [(_Listener({"100000001"}), _Dialer()), (_Listener(), _Dialer("100000001"))],
+)
+def test_ring_only_door_opens_with_the_fast_route_during_its_call(
+    button_module, listener, dialer
+):
+    button, sip_client = _ring_only_button(button_module, listener, dialer)
+
+    assert button.available is True
+    asyncio.run(button.async_press())
+    assert sip_client.unlocks == [("100000001", None, True)]
+
+
+def test_door_call_poll_stops_and_refreshes_once_the_call_ends(button_module):
+    listener = _Listener({"100000001"})
+    button, _ = _ring_only_button(button_module, listener)
+    writes = []
+    button.async_write_ha_state = lambda: writes.append(button.available)
+    stopped = []
+    button._door_call_unsub_poll = lambda: stopped.append(True)
+
+    button._door_call_tick()
+    listener.stations.clear()
+    button._door_call_tick()
+
+    assert writes == [True, False]
+    assert stopped == [True]
+    assert button._door_call_unsub_poll is None
 
 
 @pytest.mark.parametrize(

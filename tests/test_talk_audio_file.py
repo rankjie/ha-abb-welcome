@@ -627,6 +627,33 @@ class TestCoordinatorTalkbackAudioFile(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called, 0)
 
 
+    def test_ring_only_camera_streams_only_during_its_door_call(self) -> None:
+        _load_submodule("intercom_dialer")
+        _load_submodule("media_pipeline")
+        camera_mod = _load_submodule("camera")
+
+        cam = camera_mod.ABBWelcomeCamera.__new__(camera_mod.ABBWelcomeCamera)
+        ringing: set[str] = set()
+        listener = types.SimpleNamespace(
+            has_call_with_station=lambda station_id: station_id in ringing
+        )
+        cam.hass = types.SimpleNamespace(
+            data={camera_mod.DOMAIN: {"entry": {"sip_listener": listener}}}
+        )
+        cam._entry_id = cam._door_call_entry_id = "entry"
+        cam._door = types.SimpleNamespace(station_id="100000001")
+
+        with mock.patch.object(camera_mod, "is_stream_allowed", return_value=True):
+            self.assertTrue(cam._stream_allowed())
+            cam._ring_only = True
+            self.assertFalse(cam._stream_allowed())
+            self.assertIn("only while it rings", cam._stream_refused_message())
+            ringing.add("100000001")
+            self.assertTrue(cam._stream_allowed())
+        with mock.patch.object(camera_mod, "is_stream_allowed", return_value=False):
+            self.assertFalse(cam._stream_allowed())
+
+
 class TestCameraUnlockButtonAttribute(unittest.TestCase):
     """The Scrypted lock finds a station's door button through its camera."""
 

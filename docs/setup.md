@@ -90,6 +90,14 @@ The integration cannot ask the panel for them, so it learns them from rings.
 3. When the call has ended, the entry reloads: the placeholder goes, and each
    learned station gets its door button, camera and ring entities.
 
+Such a panel rejects a call that Home Assistant starts, so a learned door
+works only during its own call: while it rings, or while Home Assistant holds
+the call it answered (with **Allow pickup** on). Outside that call its door
+button is unavailable and its camera refuses to stream, instead of failing
+on every attempt. During the ring the door button opens the door the way the
+panel's own unlock key does. The camera's `ring_only` and `door_call_active`
+attributes show this state.
+
 Learned doors are stored with the entry and survive restarts. Rename them in
 Home Assistant as usual. To forget them, delete the entry and pair again. An
 entry whose pairing record lists any outdoor station never learns doors this

@@ -392,7 +392,10 @@ def button_module():
         "homeassistant.const": {
             "EntityCategory": types.SimpleNamespace(DIAGNOSTIC="diagnostic")
         },
-        "homeassistant.core": {"HomeAssistant": object},
+        "homeassistant.core": {"HomeAssistant": object, "callback": lambda f: f},
+        "homeassistant.helpers.dispatcher": {
+            "async_dispatcher_connect": lambda *args: (lambda: None)
+        },
         "homeassistant.exceptions": {
             "HomeAssistantError": type("HomeAssistantError", (Exception,), {})
         },

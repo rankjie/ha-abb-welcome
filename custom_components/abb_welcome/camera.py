@@ -70,9 +70,11 @@ from .const import (
     GATEWAY_PROFILE_APP_MANAGED,
     GO2RTC_RTSP_HOST,
     GO2RTC_RTSP_PORT,
+    door_requires_ring,
     gateway_profile,
 )
 from .device import gateway_device_info
+from .door_call import DoorCallStateMixin
 from .intercom_dialer import Door, GatewayBusyError, IntercomDialer
 from .media_pipeline import StreamSession
 from .redaction import get_redacting_logger
@@ -158,6 +160,7 @@ async def async_setup_entry(
     camera_entities: dict[tuple[str, int], ABBWelcomeCamera] = {}
     created_indexes: dict[str, set[int]] = {}
     detected_counts: dict[str, int] = {}
+    ring_only_keys: set[str] = set()
     stream_coordinators: dict[tuple[str, int], StationStreamCoordinator] = (
         data.setdefault("stream_coordinators", {})
     )
@@ -195,6 +198,7 @@ async def async_setup_entry(
             station_type=station_type,
             can_unlock=can_unlock,
             device_info=device_info,
+            ring_only=key in ring_only_keys,
         )
         camera_entities[(key, camera_index)] = camera
         created_indexes.setdefault(key, set()).add(camera_index)
@@ -321,6 +325,8 @@ async def async_setup_entry(
         can_unlock = raw.get("can_unlock")
         key = _door_key(door)
         door_meta[key] = (door, station_type, can_unlock)
+        if door_requires_ring(raw):
+            ring_only_keys.add(key)
         detected_counts[key] = camera_count
         _LOGGER.info(
             "[abb] camera setup: station metadata redacted "
@@ -815,12 +821,13 @@ class StationStreamCoordinator:
             self._notify_state()
 
 
-class ABBWelcomeCamera(Camera):
+class ABBWelcomeCamera(DoorCallStateMixin, Camera):
     """Camera entity backed by per-entity RTSP server + lazy SIP dial."""
 
     _attr_has_entity_name = True
     _attr_supported_features = CameraEntityFeature.STREAM
     _attr_icon = "mdi:doorbell-video"
+    _ring_only = False
     if CameraEntityCapabilities is not None:
         _attr_camera_entity_capabilities = CameraEntityCapabilities(
             two_way_audio=True
@@ -839,10 +846,15 @@ class ABBWelcomeCamera(Camera):
         station_type: str,
         can_unlock: bool | str | int | None,
         device_info,
+        ring_only: bool = False,
     ) -> None:
         super().__init__()
         self.hass = hass
         self._entry_id = entry_id
+        # A ring-only door streams only during its own call: its panel
+        # rejects a call that HA starts.
+        self._ring_only = ring_only
+        self._door_call_entry_id = entry_id
         self._coordinator = coordinator
         self._door = door
         self._gateway_uuid = gateway_uuid
@@ -908,6 +920,8 @@ class ABBWelcomeCamera(Camera):
             "armed": is_armed(self.hass, self._entry_id),
             "stream_target_station_id": armed_state.target_station_id,
             "stream_allowed": self._stream_allowed(),
+            "ring_only": self._ring_only,
+            "door_call_active": self.door_call_is_active,
             "pickup_allowed": is_pickup_allowed(self.hass, self._entry_id),
             "preview_before_answer": is_preview_before_answer(
                 self.hass, self._entry_id
@@ -1023,6 +1037,8 @@ class ABBWelcomeCamera(Camera):
             signal_preview_before_answer_changed(self._entry_id),
             self.async_write_ha_state,
         )
+        if self._ring_only:
+            self._track_door_calls(self._entry_id)
         await self._rtsp.start()
         _LOGGER.info(
             "[abb] camera %s: RTSP server ready url=%s stream=%s "
@@ -1407,11 +1423,7 @@ class ABBWelcomeCamera(Camera):
         talkback_session_id: str = "",
     ) -> dict[str, Any]:
         if not self._stream_allowed():
-            raise RuntimeError(
-                "ABB Welcome streaming is disarmed. "
-                "Toggle the streaming switch on for this station, "
-                "or wait for an inbound ring."
-            )
+            raise RuntimeError(self._stream_refused_message())
         stats = await self._coordinator.send_talkback_audio_file(
             file_path=file_path,
             session_id=talkback_session_id,
@@ -1442,7 +1454,30 @@ class ABBWelcomeCamera(Camera):
         return str(self._door.station_id or "").strip()
 
     def _stream_allowed(self) -> bool:
-        return is_stream_allowed(self.hass, self._entry_id, self._station_id())
+        if not is_stream_allowed(self.hass, self._entry_id, self._station_id()):
+            return False
+        return not self._ring_only or self.door_call_is_active
+
+    def _door_call_station_id(self) -> str:
+        return self._station_id()
+
+    @callback
+    def _on_door_call_ended(self) -> None:
+        # Close any viewer still attached once the door's call is over.
+        self._on_armed_changed()
+
+    def _stream_refused_message(self) -> str:
+        if self._ring_only:
+            return (
+                "This door streams only while it rings or during its call: "
+                "its indoor station does not accept a call that Home "
+                "Assistant starts."
+            )
+        return (
+            "ABB Welcome streaming is disarmed. "
+            "Toggle the streaming switch on for this station, "
+            "or wait for an inbound ring."
+        )
 
     # ------------------------------------------------------------------ #
     # WebRTC offer / candidate forwarding to go2rtc                      #
@@ -1468,11 +1503,7 @@ class ABBWelcomeCamera(Camera):
             send_message(
                 WebRTCError(
                     code="abb_streaming_disarmed",
-                    message=(
-                        "ABB Welcome streaming is disarmed. "
-                        "Toggle the streaming switch on for this station, "
-                        "or wait for an inbound ring."
-                    ),
+                    message=self._stream_refused_message(),
                 )
             )
             return

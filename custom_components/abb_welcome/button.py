@@ -10,9 +10,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN, learns_doors_from_ring
+from .const import DOMAIN, door_requires_ring, learns_doors_from_ring
 from .coordinator import ABBWelcomeCoordinator
 from .device import gateway_device_info
+from .door_call import DoorCallStateMixin
 from .redaction import get_redacting_logger
 
 _LOGGER = get_redacting_logger(__name__)
@@ -58,6 +59,11 @@ async def async_setup_entry(
     entities: list[ButtonEntity] = []
     for door in doors:
         if not _door_can_unlock(door):
+            continue
+        if door_requires_ring(door):
+            entities.append(ABBWelcomeRingOnlyDoorButton(
+                sip_client, door, gateway_uuid, entry.entry_id, device_info
+            ))
             continue
         entities.append(ABBWelcomeDoorButton(
             sip_client, door, gateway_uuid, entry.entry_id, device_info
@@ -169,6 +175,40 @@ class ABBWelcomeDoorButton(ButtonEntity):
         return await dialer.send_unlock_message(
             message.station_id, message.target_uri, message.body
         )
+
+
+class ABBWelcomeRingOnlyDoorButton(DoorCallStateMixin, ABBWelcomeDoorButton):
+    """Door button that works only while its door rings or is in a call.
+
+    Its panel rejects a call that HA starts, so outside the door's own call
+    the button is unavailable instead of failing on every press.
+    """
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._track_door_calls(self._entry_id)
+
+    def _door_call_station_id(self) -> str:
+        return self._sip_client.door_station_id(self._door)
+
+    @property
+    def available(self) -> bool:
+        return self.door_call_is_active
+
+    async def async_press(self) -> None:
+        if not self.door_call_is_active:
+            raise HomeAssistantError(
+                f"{self._attr_name} opens only while it rings or during its call"
+            )
+        success = await self._unlock_in_active_call(None)
+        if success is None:
+            # The plain MESSAGE is what the panel's own unlock key sends
+            # during a call; the INVITE route is rejected on these panels.
+            success = await self.hass.async_add_executor_job(
+                partial(self._sip_client.unlock_door, self._door, force_fast=True)
+            )
+        if not success:
+            raise HomeAssistantError(f"Failed to unlock door: {self._attr_name}")
 
 
 PENDING_DOOR_KEY = "door_pending_ring"

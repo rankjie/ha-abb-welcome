@@ -16,6 +16,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.components import persistent_notification
 from homeassistant.helpers.service import async_register_admin_service
@@ -68,6 +69,7 @@ from .message_diagnostics import (
     DEFAULT_MESSAGE_DIAGNOSTICS_SECONDS,
     MAX_MESSAGE_DIAGNOSTICS_SECONDS,
 )
+from .door_call import signal_door_call
 from .credential_export import (
     ExportPathError,
     resolve_export_path,
@@ -485,6 +487,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             sensor = entry_data.get("ringing_sensor")
             if sensor is not None:
                 sensor.trigger_ring(payload)
+            async_dispatcher_send(hass, signal_door_call(entry.entry_id))
             coordinator.async_schedule_ring_poll()
             if is_pickup_allowed(hass, entry.entry_id):
                 # Auto-arm streaming so the user can answer the ring within
