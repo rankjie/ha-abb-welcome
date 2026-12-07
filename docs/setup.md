@@ -106,9 +106,9 @@ Home Assistant as usual. To forget them, delete the entry and pair again. An
 entry whose pairing record lists any outdoor station never learns doors this
 way.
 
-Before relying on several doors, check the log line
-`discovered outdoor station from incoming call: user=…` for each physical
-door: each must ring with its own SIP user.
+Before relying on several doors, check that each physical door creates its own
+`Door (<station_id>)` entity (or emits an `abb_welcome_ring` event with its own
+`station_id`): each must ring with a distinct SIP user.
 
 ## Busch-Jaeger IP touch 7
 

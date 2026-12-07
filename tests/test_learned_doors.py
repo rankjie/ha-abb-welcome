@@ -319,7 +319,6 @@ def _ring_only_button(module, listener=None, dialer=None, without_call=False):
     sip_client = _SipClient(without_call)
     button = module.ABBWelcomeRingOnlyDoorButton(sip_client, door, "gw", "entry", {})
     button.hass = _ButtonHass(module, listener, dialer)
-    button._door_call_entry_id = "entry"
     return button, sip_client
 
 
@@ -368,11 +367,25 @@ def test_door_call_poll_stops_and_refreshes_once_the_call_ends(button_module):
     button._door_call_unsub_poll = lambda: stopped.append(True)
 
     button._door_call_tick()
+    assert writes == []
+    assert stopped == []
+
     listener.stations.clear()
     button._door_call_tick()
 
-    assert writes == [True, False]
+    assert writes == [False]
     assert stopped == [True]
+    assert button._door_call_unsub_poll is None
+
+
+def test_door_call_start_ignores_rings_for_other_stations(button_module):
+    button, _ = _ring_only_button(button_module, _Listener({"100000002"}))
+    writes = []
+    button.async_write_ha_state = lambda: writes.append(button.available)
+
+    button._on_door_call_started()
+
+    assert writes == []
     assert button._door_call_unsub_poll is None
 
 
@@ -535,3 +548,39 @@ def test_ring_handler_learns_before_it_names_the_station():
     assert handler.index("_learn_door_from_ring(") < handler.index(
         "station = door_names.get(station_id"
     )
+
+
+def test_ring_only_stream_session_never_falls_back_to_outbound_dial():
+    intercom = _load("intercom_dialer")
+    media = _load("media_pipeline")
+
+    dial_calls = []
+
+    class _FakeDialer:
+        async def dial(self, *args, **kwargs):
+            dial_calls.append((args, kwargs))
+            raise AssertionError("ring-only stream must not dial outbound")
+
+    class _EmptyListener:
+        def pending_call_for_station(self, station_id):
+            return False
+
+        async def accept_pending_call(self, **kwargs):
+            return None
+
+    session = media.StreamSession(
+        dialer=_FakeDialer(),
+        door=intercom.Door("Door (100000001)", f"sip:100000001@{DOMAIN}", station_id="100000001"),
+        gateway_host="127.0.0.1",
+        incoming_listener=_EmptyListener(),
+        allow_outbound_dial=False,
+    )
+    with pytest.raises(RuntimeError, match="ring-only"):
+        asyncio.run(session.open())
+    assert dial_calls == []
+
+
+def test_acl_local_id_is_redacted_in_logs():
+    redaction = sys.modules[f"{_PACKAGE}.redaction"]
+    rendered = repr(redaction.redact_log_value({const.CONF_ACL_LOCAL_ID: "secret-panel-id"}))
+    assert "secret-panel-id" not in rendered

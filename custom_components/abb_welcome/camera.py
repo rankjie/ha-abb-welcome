@@ -177,6 +177,7 @@ async def async_setup_entry(
         key = _door_key(door)
         coordinator_key = (key, exposed_index or 0)
         coordinator = stream_coordinators.get(coordinator_key)
+        ring_only = key in ring_only_keys
         if coordinator is None:
             coordinator = StationStreamCoordinator(
                 hass=hass,
@@ -185,6 +186,7 @@ async def async_setup_entry(
                 incoming_listener=data.get("sip_listener"),
                 door=door,
                 camera_index=exposed_index,
+                ring_only=ring_only,
             )
             stream_coordinators[coordinator_key] = coordinator
         camera = ABBWelcomeCamera(
@@ -198,7 +200,7 @@ async def async_setup_entry(
             station_type=station_type,
             can_unlock=can_unlock,
             device_info=device_info,
-            ring_only=key in ring_only_keys,
+            ring_only=ring_only,
         )
         camera_entities[(key, camera_index)] = camera
         created_indexes.setdefault(key, set()).add(camera_index)
@@ -386,6 +388,7 @@ class StationStreamCoordinator:
         incoming_listener: object | None,
         door: Door,
         camera_index: int | None,
+        ring_only: bool = False,
     ) -> None:
         self.hass = hass
         self.entry_id = entry_id
@@ -410,6 +413,7 @@ class StationStreamCoordinator:
                 self.hass, self.entry_id
             ),
             on_call_ended=self._on_gateway_call_ended,
+            allow_outbound_dial=not ring_only,
         )
 
     @property
@@ -921,7 +925,6 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
             "stream_target_station_id": armed_state.target_station_id,
             "stream_allowed": self._stream_allowed(),
             "ring_only": self._ring_only,
-            "door_call_active": self.door_call_is_active,
             "pickup_allowed": is_pickup_allowed(self.hass, self._entry_id),
             "preview_before_answer": is_preview_before_answer(
                 self.hass, self._entry_id
@@ -958,6 +961,8 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
             "camera_count": self._camera_count,
             "camera_interface": self._camera_count > 1,
         }
+        if self._ring_only:
+            attrs["door_call_active"] = self.door_call_is_active
         if self._camera_index is not None:
             attrs["camera_index"] = self._camera_index
             attrs["camera_switch_body"] = f"d:{self._camera_index}"

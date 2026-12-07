@@ -10,6 +10,7 @@ REDACTED = "<redacted>"
 
 _SENSITIVE_KEYS = {
     "abb_encrypt_key",
+    "acl_local_id",
     "address",
     "authorization",
     "body",

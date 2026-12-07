@@ -21,6 +21,7 @@ REDACT = "**REDACTED**"
 SENSITIVE_KEYS = {
     "abb_password",
     "abb_username",
+    "acl_local_id",
     "address",
     "authorization",
     "belongs_to",

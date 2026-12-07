@@ -94,6 +94,18 @@ class TestStationRingingUnanswered(unittest.IsolatedAsyncioTestCase):
         await self._preview()
         self.listener._accepted_dialogs[_CALL_ID].invite._received_at = time.time() - _TOO_OLD
         self.assertFalse(self.listener.is_station_ringing_unanswered(_STATION))
+        self.assertFalse(self.listener.has_call_with_station(_STATION))
+
+    async def test_an_answered_call_older_than_the_ring_window_still_counts_as_active(
+        self,
+    ) -> None:
+        await self._preview()
+        task = asyncio.ensure_future(self.listener.answer_previewed_call(_CALL_ID))
+        await asyncio.sleep(0)
+        self.listener._accepted_dialogs[_CALL_ID].ack_event.set()
+        self.assertTrue(await task)
+        self.listener._accepted_dialogs[_CALL_ID].invite._received_at = time.time() - _TOO_OLD
+        self.assertTrue(self.listener.has_call_with_station(_STATION))
 
     async def test_a_lost_connection_forgets_its_rings(self) -> None:
         writer = mock.Mock()

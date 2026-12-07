@@ -666,7 +666,8 @@ class SipListener:
         if not station_id:
             return False
         return self.is_station_ringing_unanswered(station_id) or any(
-            not dialog.ended_event.is_set()
+            dialog.call.answered
+            and not dialog.ended_event.is_set()
             and self._frame_station_id(dialog.invite) == station_id
             for dialog in list(self._accepted_dialogs.values())
         )

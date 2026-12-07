@@ -217,6 +217,7 @@ def test_diagnostics_redaction_uses_nested_lists_and_dicts() -> None:
     sys.modules["homeassistant.core"] = core
     diagnostics = _load("abb_profile_test", "diagnostics")
     private = {
+        "acl_local_id": "private-panel-local-id",
         "doors": [
             {
                 "name": "Private front door",
@@ -231,6 +232,7 @@ def test_diagnostics_redaction_uses_nested_lists_and_dicts() -> None:
         },
     }
     rendered = repr(diagnostics._redact(private))
+    assert "private-panel-local-id" not in rendered
     assert "Private front door" not in rendered
     assert "100000001" not in rendered
     assert "192.0.2.10" not in rendered

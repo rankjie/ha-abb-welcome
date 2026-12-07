@@ -1765,3 +1765,21 @@ def test_acl_localid_is_not_stored_separately_when_doors_carry_it() -> None:
     flow._acl_local_id = "synthetic-local-client"
     created = _run(flow.async_step_confirm({}))
     assert module.CONF_ACL_LOCAL_ID not in created["data"]
+
+
+def test_web_admin_pairing_still_rejects_acl_without_doors() -> None:
+    module = _load_config_flow()
+    flow = module.ABBWelcomeConfigFlow()
+    flow.hass = _FakeHass({})
+    flow._gateway_profile = module.GATEWAY_PROFILES[0]
+    flow._gateway_uuid = "11111111-2222-4333-8444-555555555555"
+    flow._portal_url = "https://portal.example.invalid"
+    flow._cert_pem = b"cert"
+    flow._private_key_pem = b"key"
+    flow._sip_username = "ha-user"
+    module.poll_acl_update = lambda *args: "encrypted-acl"
+    module.parse_acl_update = lambda *args: ("sip-password", "sip.example.invalid", [])
+
+    result = _run(flow._async_poll_acl_stages())
+    assert result == "pairing_failed"
+    assert flow._abort_reason == "acl_parse_failed"

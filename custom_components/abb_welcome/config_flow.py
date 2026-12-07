@@ -1158,6 +1158,11 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             self._abort_reason = "acl_parse_failed"
             return "pairing_failed"
 
+        if not app_managed and not doors_meta:
+            _log_error("ACL parse failed (no outdoor stations in web-admin ACL)")
+            self._abort_reason = "acl_parse_failed"
+            return "pairing_failed"
+
         self._sip_password = sip_password
         self._sip_domain = sip_domain
         self._system_type = acl_system_type(payload)
@@ -1268,7 +1273,11 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         door_lines = "\n".join(
             f"- {d['name']} (sip:{d['station_id']}@{self._sip_domain})"
             for d in self._doors
-        ) or NO_DOORS_HINT
+        ) or (
+            NO_DOORS_HINT
+            if self._gateway_profile == GATEWAY_PROFILE_APP_MANAGED
+            else ""
+        )
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema(

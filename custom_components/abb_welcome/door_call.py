@@ -26,7 +26,7 @@ def signal_door_call(entry_id: str) -> str:
 def door_call_active(hass: HomeAssistant, entry_id: str, station_id: str) -> bool:
     """Return whether this station rings or is in a call with HA."""
     station_id = str(station_id or "").strip()
-    if not station_id:
+    if hass is None or not station_id:
         return False
     data = hass.data.get(DOMAIN, {}).get(entry_id, {})
     listener = data.get("sip_listener")
@@ -63,6 +63,8 @@ class DoorCallStateMixin:
 
     @callback
     def _on_door_call_started(self) -> None:
+        if not self.door_call_is_active:
+            return
         self.async_write_ha_state()
         if self._door_call_unsub_poll is None:
             from homeassistant.helpers.event import async_track_time_interval
@@ -74,7 +76,6 @@ class DoorCallStateMixin:
     @callback
     def _door_call_tick(self, _now=None) -> None:
         if self.door_call_is_active:
-            self.async_write_ha_state()
             return
         self._stop_door_call_poll()
         self._on_door_call_ended()

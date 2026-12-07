@@ -186,6 +186,16 @@ class ABBWelcomeRingOnlyDoorButton(DoorCallStateMixin, ABBWelcomeDoorButton):
     Fast) needs no call and stays available.
     """
 
+    def __init__(
+        self, sip_client, door: dict, gateway_uuid: str, entry_id: str, device_info,
+        *, second_lock: bool = False,
+    ) -> None:
+        super().__init__(
+            sip_client, door, gateway_uuid, entry_id, device_info,
+            second_lock=second_lock,
+        )
+        self._door_call_entry_id = entry_id
+
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self._track_door_calls(self._entry_id)
