@@ -230,6 +230,7 @@ def test_service_targets_one_entry_and_missing_listener_does_not_partially_enabl
     namespace = {
         "DOMAIN": "abb_welcome",
         "vol": vol,
+        "cv": types.SimpleNamespace(string=str),
         "HomeAssistantError": RuntimeError,
         "callback": lambda function: function,
         "DEFAULT_MESSAGE_DIAGNOSTICS_SECONDS": 300,
