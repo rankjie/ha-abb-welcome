@@ -7,11 +7,13 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.entity_registry import async_get as async_get_entity_registry
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
+from .const import DOMAIN, door_requires_ring, learns_doors_from_ring
 from .coordinator import ABBWelcomeCoordinator
 from .device import gateway_device_info
+from .door_call import DoorCallStateMixin
 from .redaction import get_redacting_logger
 
 _LOGGER = get_redacting_logger(__name__)
@@ -58,6 +60,11 @@ async def async_setup_entry(
     for door in doors:
         if not _door_can_unlock(door):
             continue
+        if door_requires_ring(door):
+            entities.append(ABBWelcomeRingOnlyDoorButton(
+                sip_client, door, gateway_uuid, entry.entry_id, device_info
+            ))
+            continue
         entities.append(ABBWelcomeDoorButton(
             sip_client, door, gateway_uuid, entry.entry_id, device_info
         ))
@@ -74,6 +81,18 @@ async def async_setup_entry(
         entities.append(
             ABBWelcomeRefreshButton(coordinator, gateway_uuid, device_info)
         )
+    if learns_doors_from_ring(entry.data):
+        pending_unique_id = f"{gateway_uuid}_{PENDING_DOOR_KEY}"
+        if not doors:
+            entities.append(
+                ABBWelcomePendingDoorButton(pending_unique_id, device_info)
+            )
+        else:
+            # The first learned door replaces the placeholder.
+            registry = async_get_entity_registry(hass)
+            stale = registry.async_get_entity_id("button", DOMAIN, pending_unique_id)
+            if stale is not None:
+                registry.async_remove(stale)
     async_add_entities(entities)
 
 
@@ -155,6 +174,74 @@ class ABBWelcomeDoorButton(ButtonEntity):
             return None
         return await dialer.send_unlock_message(
             message.station_id, message.target_uri, message.body
+        )
+
+
+class ABBWelcomeRingOnlyDoorButton(DoorCallStateMixin, ABBWelcomeDoorButton):
+    """Door button that works only while its door rings or is in a call.
+
+    Its panel rejects a call that HA starts, so outside the door's own call
+    the button is unavailable instead of failing on every press. A door the
+    unlock strategy opens with a plain MESSAGE (Hybrid's physical default, or
+    Fast) needs no call and stays available.
+    """
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._track_door_calls(self._entry_id)
+
+    def _door_call_station_id(self) -> str:
+        return self._sip_client.door_station_id(self._door)
+
+    @property
+    def available(self) -> bool:
+        return self.door_call_is_active or self._sip_client.opens_without_call(
+            self._door
+        )
+
+    async def async_press(self) -> None:
+        if not self.door_call_is_active:
+            if self._sip_client.opens_without_call(self._door):
+                success = await self.hass.async_add_executor_job(
+                    self._sip_client.unlock_door, self._door
+                )
+                if not success:
+                    raise HomeAssistantError(
+                        f"Failed to unlock door: {self._attr_name}"
+                    )
+                return
+            raise HomeAssistantError(
+                f"{self._attr_name} opens only while it rings or during its call"
+            )
+        success = await self._unlock_in_active_call(None)
+        if success is None:
+            # The plain MESSAGE is what the panel's own unlock key sends
+            # during a call; the INVITE route is rejected on these panels.
+            success = await self.hass.async_add_executor_job(
+                partial(self._sip_client.unlock_door, self._door, force_fast=True)
+            )
+        if not success:
+            raise HomeAssistantError(f"Failed to unlock door: {self._attr_name}")
+
+
+PENDING_DOOR_KEY = "door_pending_ring"
+
+
+class ABBWelcomePendingDoorButton(ButtonEntity):
+    """Placeholder until a ring teaches HA the first outdoor station."""
+
+    _attr_icon = "mdi:door-closed-lock"
+    _attr_has_entity_name = True
+    _attr_name = "Open door"
+
+    def __init__(self, unique_id: str, device_info) -> None:
+        self._attr_unique_id = unique_id
+        self._attr_device_info = device_info
+
+    async def async_press(self) -> None:
+        raise HomeAssistantError(
+            "No outdoor station discovered yet — ring the doorbell once so the "
+            "panel can learn its SIP address, then try again."
         )
 
 

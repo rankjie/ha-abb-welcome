@@ -301,11 +301,15 @@ def _button_module(monkeypatch):
         "homeassistant.const": {
             "EntityCategory": types.SimpleNamespace(DIAGNOSTIC="diagnostic")
         },
-        "homeassistant.core": {"HomeAssistant": object},
+        "homeassistant.core": {"HomeAssistant": object, "callback": lambda f: f},
+        "homeassistant.helpers.dispatcher": {
+            "async_dispatcher_connect": lambda *args: (lambda: None)
+        },
         "homeassistant.exceptions": {
             "HomeAssistantError": type("HomeAssistantError", (Exception,), {})
         },
         "homeassistant.helpers.entity_platform": {"AddEntitiesCallback": object},
+        "homeassistant.helpers.entity_registry": {"async_get": lambda hass: None},
         f"{_PACKAGE}.coordinator": {"ABBWelcomeCoordinator": object},
         f"{_PACKAGE}.device": {"gateway_device_info": lambda data: {}},
     }

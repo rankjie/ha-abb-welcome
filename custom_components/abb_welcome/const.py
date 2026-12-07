@@ -208,3 +208,69 @@ def topology_refresh_action(
     if explicitly_targeted:
         return TOPOLOGY_REFRESH_ACTION_ERROR
     return TOPOLOGY_REFRESH_ACTION_SKIP
+
+
+# An app-managed M2240x Wi-Fi indoor station without an IP gateway lists no
+# outdoor stations in its ACL. Its doors are learned instead from the From
+# user of each station's first ring INVITE and stored with this marker.
+DOOR_LEARNED_FROM_RING = "learned_from_ring"
+# Pairing-time [network] localid, kept for doors learned later.
+CONF_ACL_LOCAL_ID = "acl_local_id"
+
+
+def learns_doors_from_ring(data: Mapping[str, object]) -> bool:
+    """Return whether this entry adds doors from incoming rings.
+
+    Only app-managed entries whose stored doors all came from rings qualify,
+    so an entry with ACL-listed doors never changes its topology this way.
+    """
+    try:
+        if gateway_profile(data) != GATEWAY_PROFILE_APP_MANAGED:
+            return False
+    except ValueError:
+        return False
+    doors = data.get("doors") or []
+    if not isinstance(doors, list):
+        return False
+    return all(
+        isinstance(door, Mapping) and door.get(DOOR_LEARNED_FROM_RING) is True
+        for door in doors
+    )
+
+
+def doors_with_ring_station(
+    data: Mapping[str, object], station_id: str
+) -> list[dict[str, object]] | None:
+    """Return the door list with a station learned from a ring, or None.
+
+    None means nothing changes: the entry does not learn doors, the caller
+    has no station ID, or that station is already known.
+    """
+    station_id = str(station_id or "").strip()
+    sip_domain = str(data.get("sip_domain") or "").strip()
+    if not station_id or not sip_domain or not learns_doors_from_ring(data):
+        return None
+    doors = [dict(door) for door in data.get("doors") or []]
+    if any(str(door.get("station_id", "")).strip() == station_id for door in doors):
+        return None
+    door: dict[str, object] = {
+        "name": f"Door ({station_id})",
+        "address": f"sip:{station_id}@{sip_domain}",
+        "station_id": station_id,
+        "body": "1",
+        "index": len(doors),
+        DOOR_LEARNED_FROM_RING: True,
+    }
+    local_id = str(data.get(CONF_ACL_LOCAL_ID) or "").strip()
+    if local_id:
+        door["local_id"] = local_id
+    return [*doors, door]
+
+
+def door_requires_ring(door: Mapping[str, object]) -> bool:
+    """Return whether this door accepts calls and unlocks only during a ring.
+
+    The Wi-Fi indoor stations whose doors are learned from rings reject a
+    call that HA starts, so live view and opening need the door's own call.
+    """
+    return isinstance(door, Mapping) and door.get(DOOR_LEARNED_FROM_RING) is True

@@ -651,6 +651,26 @@ class SipListener:
                 return True
         return allow_single_fallback and pending == 1
 
+    @property
+    def has_calls_in_progress(self) -> bool:
+        """Return whether any incoming call still rings or is accepted."""
+        now = time.time()
+        return bool(self._accepted_dialogs) or any(
+            now - self._invite_received_at(frame) <= _RING_WINDOW_SECONDS
+            for frame in list(self._open_invites.values())
+        )
+
+    def has_call_with_station(self, station_id: str) -> bool:
+        """Return whether this station rings, or HA holds its answered call."""
+        station_id = str(station_id or "").strip()
+        if not station_id:
+            return False
+        return self.is_station_ringing_unanswered(station_id) or any(
+            not dialog.ended_event.is_set()
+            and self._frame_station_id(dialog.invite) == station_id
+            for dialog in list(self._accepted_dialogs.values())
+        )
+
     def pending_call_for_station(self, station_id: str) -> bool:
         """Return whether an unanswered INVITE is pending for this station."""
         return self._has_matching_pending_invite(

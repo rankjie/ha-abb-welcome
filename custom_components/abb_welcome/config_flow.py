@@ -22,6 +22,7 @@ from homeassistant.helpers.storage import Store
 
 from .const import (
     CONF_ABB_PASSWORD,
+    CONF_ACL_LOCAL_ID,
     CONF_ABB_USERNAME,
     CONF_ALLOW_PICKUP,
     CONF_CAMERA_STILL_IMAGE,
@@ -66,6 +67,7 @@ from .portal import (
     GatewayWebAdminMissingError,
     PortalError,
     acl_client_permissions,
+    acl_local_id,
     acl_system_type,
     compute_integrity_code,
     default_client_name,
@@ -133,6 +135,14 @@ OPENER_CODE_HINT = (
     "under **3rd party door opener settings** for the outdoor station in the "
     "Smart Access Point. Without it the door buttons are accepted by the panel "
     "but the door stays locked. You can also set it later under **Configure**."
+)
+
+# Shown on the confirm step instead of a door list when the ACL lists none.
+NO_DOORS_HINT = (
+    "No outdoor stations are listed for this device. This is normal for a "
+    "Wi-Fi indoor station without an IP gateway: ring the doorbell at each "
+    "outdoor station once after setup, and HA adds its door button and "
+    "camera from that call."
 )
 
 PENDING_PAIRING_STORAGE_VERSION = 1
@@ -271,6 +281,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._integrity_display = ""
         self._doors: list[dict] = []
         self._system_type = ""
+        self._acl_local_id = ""
         self._client_permissions: dict[str, str] = {}
         self._manual_authorize = False
         self._gateway_profile = GATEWAY_PROFILE_WEB_ADMIN
@@ -379,6 +390,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     "sip_domain": self._sip_domain,
                     "doors": self._doors,
                     "system_type": self._system_type,
+                    "acl_local_id": self._acl_local_id,
                     "client_permissions": self._client_permissions,
                 }
             )
@@ -412,6 +424,8 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             self._doors = list(data["doors"])
             # Absent from state saved before the opener-code setup step.
             self._system_type = str(data.get("system_type", ""))
+            # Absent from state saved before doors were learned from rings.
+            self._acl_local_id = str(data.get("acl_local_id", ""))
             # Absent from state saved before setup reported missing grants.
             self._client_permissions = dict(data.get("client_permissions", {}))
 
@@ -1147,6 +1161,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._sip_password = sip_password
         self._sip_domain = sip_domain
         self._system_type = acl_system_type(payload)
+        self._acl_local_id = acl_local_id(payload)
         self._client_permissions = acl_client_permissions(payload, self._sip_username)
         _LOGGER.info(
             _LOG_PREFIX + "Pairing grants: conversation=%s, surveillance=%s",
@@ -1229,6 +1244,8 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                 "private_key_pem": self._private_key_pem.decode(),
                 "certificate_pem": self._cert_pem.decode(),
             }
+            if not self._doors and self._acl_local_id:
+                entry_data[CONF_ACL_LOCAL_ID] = self._acl_local_id
             capabilities = GATEWAY_CAPABILITIES[self._gateway_profile]
             if capabilities.admin_available:
                 entry_data["gateway_admin_password"] = self._gateway_password
@@ -1251,7 +1268,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         door_lines = "\n".join(
             f"- {d['name']} (sip:{d['station_id']}@{self._sip_domain})"
             for d in self._doors
-        )
+        ) or NO_DOORS_HINT
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema(

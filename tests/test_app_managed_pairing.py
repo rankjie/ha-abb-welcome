@@ -1720,3 +1720,48 @@ def test_confirm_step_shows_no_permission_hint_without_a_denial(permissions) -> 
     form = _run(flow.async_step_confirm())
 
     assert form["description_placeholders"]["permission_hint"] == ""
+
+
+def test_app_managed_pairing_without_acl_doors_completes() -> None:
+    """A Wi-Fi indoor station without an IP gateway lists no doors."""
+    module = _load_config_flow()
+    backing_store = {}
+    flow = _seed_pending_pairing(module, _FakeHass(backing_store))
+    flow._manual_authorize = True
+    module.poll_acl_update = lambda *args: "encrypted-acl"
+    module.parse_acl_update = lambda *args: (
+        "sip-password",
+        "sip.example.invalid",
+        [],
+    )
+    module.acl_local_id = lambda payload: "synthetic-local-client"
+
+    confirm = _run(flow.async_step_poll_acl())
+    assert confirm["step_id"] == "confirm"
+    placeholders = confirm["description_placeholders"]
+    assert placeholders["door_count"] == "0"
+    assert placeholders["door_names"] == module.NO_DOORS_HINT
+
+    # The localid survives a restart between the ACL and the confirmation.
+    resumed = module.ABBWelcomeConfigFlow()
+    resumed.hass = _FakeHass(backing_store)
+    resumed._gateway_profile = module.GATEWAY_PROFILES[1]
+    _run(resumed.async_step_credentials())
+    _run(
+        resumed.async_step_pending_pairing(
+            {module.PENDING_PAIRING_ACTION: module.PENDING_PAIRING_ACTION_RESUME}
+        )
+    )
+    created = _run(resumed.async_step_confirm({}))
+    assert created["type"] == "create_entry"
+    assert created["data"]["doors"] == []
+    assert created["data"]["sip_domain"] == "sip.example.invalid"
+    assert created["data"][module.CONF_ACL_LOCAL_ID] == "synthetic-local-client"
+
+
+def test_acl_localid_is_not_stored_separately_when_doors_carry_it() -> None:
+    module = _load_config_flow()
+    flow = _confirm_flow(module, system_type="")
+    flow._acl_local_id = "synthetic-local-client"
+    created = _run(flow.async_step_confirm({}))
+    assert module.CONF_ACL_LOCAL_ID not in created["data"]
