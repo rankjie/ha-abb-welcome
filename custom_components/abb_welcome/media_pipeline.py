@@ -1025,7 +1025,6 @@ class StreamSession:
         on_call_ended: Callable[[str, str], None] | None = None,
         on_video_packet: Callable[[bytes], None] | None = None,
         on_audio_packet: Callable[[bytes], None] | None = None,
-        allow_outbound_dial: bool = True,
     ) -> None:
         self._dialer = dialer
         self._door = door
@@ -1038,7 +1037,6 @@ class StreamSession:
         self._on_call_ended = on_call_ended
         self._on_video_packet = on_video_packet
         self._on_audio_packet = on_audio_packet
-        self._allow_outbound_dial = allow_outbound_dial
 
         self._media_ip = ""
         self._video_sock: socket.socket | None = None
@@ -1238,12 +1236,8 @@ class StreamSession:
             )
             accepted_incoming = call is not None
             if call is None and self._may_dial and not self._may_dial():
-                raise GatewayBusyError("no ringing call to preview; not dialing")
+                raise GatewayBusyError("no ringing call to accept; not dialing")
             if call is None:
-                if not self._allow_outbound_dial:
-                    raise RuntimeError(
-                        "No pending incoming call to accept for ring-only door"
-                    )
                 _LOGGER.info(
                     "[abb] media: dialing gateway for door=%s media_ip=%s "
                     "audio_port=%d video_port=%d camera_index=%s",

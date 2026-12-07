@@ -573,9 +573,9 @@ def test_ring_only_stream_session_never_falls_back_to_outbound_dial():
         door=intercom.Door("Door (100000001)", f"sip:100000001@{DOMAIN}", station_id="100000001"),
         gateway_host="127.0.0.1",
         incoming_listener=_EmptyListener(),
-        allow_outbound_dial=False,
+        may_dial=lambda: False,
     )
-    with pytest.raises(RuntimeError, match="ring-only"):
+    with pytest.raises(intercom.GatewayBusyError, match="not dialing"):
         asyncio.run(session.open())
     assert dial_calls == []
 

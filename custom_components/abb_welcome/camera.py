@@ -417,9 +417,8 @@ class StationStreamCoordinator:
             preview_incoming=lambda: is_preview_before_answer(
                 self.hass, self.entry_id
             ),
-            may_dial=lambda: self.ring_frame_requests == 0,
+            may_dial=lambda: not ring_only and self.ring_frame_requests == 0,
             on_call_ended=self._on_gateway_call_ended,
-            allow_outbound_dial=not ring_only,
         )
 
     @property
