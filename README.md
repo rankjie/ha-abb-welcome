@@ -89,6 +89,8 @@ minutes without touching the switch.
   ([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)), so decide
   whether you want it: see
   [Calls and streaming](docs/calls.md#preview-before-answering).
+- With Ring preview on, the **Live still** switch makes the camera still during
+  a ring a live frame instead of the previous visitor's screenshot.
 - To keep Home Assistant from ever taking a ringing call, turn off the **Allow
   pickup** switch.
 

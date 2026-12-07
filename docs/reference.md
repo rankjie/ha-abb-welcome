@@ -17,6 +17,8 @@ Gateway-level entities:
 - `switch.<gateway>_ring_preview` - opening the camera during a ring previews
   the call without answering it. See
   [Preview before answering](calls.md#preview-before-answering).
+- `switch.<gateway>_live_still` - with Ring preview on, the camera still during
+  a ring is a live frame instead of the previous visitor's screenshot.
 - `binary_sensor.<gateway>_intercom_ringing` - turns on briefly when a SIP ring
   is observed.
 - `image.<gateway>_latest_screenshot` - latest gateway screenshot from event

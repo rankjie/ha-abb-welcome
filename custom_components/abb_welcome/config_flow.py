@@ -26,6 +26,7 @@ from .const import (
     CONF_ABB_USERNAME,
     CONF_ALLOW_PICKUP,
     CONF_CAMERA_STILL_IMAGE,
+    CONF_RING_LIVE_STILL,
     CONF_PREVIEW_BEFORE_ANSWER,
     CONF_RING_VIDEO_SIZE,
     CONF_DEFAULT_UNLOCK_STATION_ID,
@@ -1354,11 +1355,10 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
 
         if user_input is not None:
             data = dict(user_input)
-            # Set by the Ring preview switch, not by this form.
-            if CONF_PREVIEW_BEFORE_ANSWER in self._entry.options:
-                data[CONF_PREVIEW_BEFORE_ANSWER] = self._entry.options[
-                    CONF_PREVIEW_BEFORE_ANSWER
-                ]
+            # Set by the Ring preview and Live still switches, not by this form.
+            for key in (CONF_PREVIEW_BEFORE_ANSWER, CONF_RING_LIVE_STILL):
+                if key in self._entry.options:
+                    data[key] = self._entry.options[key]
             submitted = data
             strategy = str(data.get(CONF_UNLOCK_STRATEGY, ""))
             selected_station = str(data.get(CONF_DEFAULT_UNLOCK_STATION_ID, "")).strip()

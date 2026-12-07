@@ -94,6 +94,7 @@ from .streaming_state import (
     is_camera_still_image_enabled,
     is_pickup_allowed,
     is_preview_before_answer,
+    is_ring_live_still_enabled,
     is_stream_allowed,
     signal_armed_changed,
     signal_preview_before_answer_changed,
@@ -402,6 +403,10 @@ class StationStreamCoordinator:
         self._talkback_owner = ""
         self._stream_generation = 0
         self._state_callbacks: list[Callable[[], None]] = []
+        # Ring frames in flight: their stream may take the ring, never dial.
+        # shortcut: blocks every opener on this station (<=10 s); scope it to
+        # the frame's RTSP session if users hit it.
+        self.ring_frame_requests = 0
         self.session = StreamSession(
             dialer=dialer,
             door=door,
@@ -412,6 +417,7 @@ class StationStreamCoordinator:
             preview_incoming=lambda: is_preview_before_answer(
                 self.hass, self.entry_id
             ),
+            may_dial=lambda: self.ring_frame_requests == 0,
             on_call_ended=self._on_gateway_call_ended,
             allow_outbound_dial=not ring_only,
         )
@@ -836,6 +842,9 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         _attr_camera_entity_capabilities = CameraEntityCapabilities(
             two_way_audio=True
         )
+    # Last live frame of a ring and the portal screenshot it replaces.
+    _ring_frame: bytes | None = None
+    _ring_frame_replaces: str | None = None
 
     def __init__(
         self,
@@ -1439,10 +1448,83 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
+        if self._live_frame_allowed():
+            # The ring's portal screenshot arrives ~30 s late: show who rings
+            # now, or nothing rather than an earlier visitor.
+            frame = await self._live_frame()
+            if frame is not None:
+                self._ring_frame = frame
+                self._ring_frame_replaces = self._screenshot_event_id()
+            return frame
         if not is_camera_still_image_enabled(self.hass, self._entry_id):
             return None
+        if self._ring_frame is not None:
+            # Newest picture until the portal delivers a newer screenshot.
+            if self._screenshot_event_id() == self._ring_frame_replaces:
+                return self._ring_frame
+            self._ring_frame = None
         snapshot = self._station_screenshot()
         return snapshot.image_data if snapshot else None
+
+    def _screenshot_event_id(self) -> str | None:
+        snapshot = self._station_screenshot()
+        return snapshot.event_id if snapshot else None
+
+    def _live_frame_allowed(self) -> bool:
+        # Only during this station's own ring: after it, opening the stream
+        # would dial the station.
+        if not is_ring_live_still_enabled(self.hass, self._entry_id):
+            return False
+        if _go2rtc_url(self.hass) is None:
+            return False
+        if not self._stream_allowed():
+            return False
+        if self._coordinator.previewing:
+            return True
+        # A pending ring may only be previewed, never answered, and only by
+        # the default camera: a sub-camera would dial instead.
+        return (
+            self._camera_index is None
+            and is_preview_before_answer(self.hass, self._entry_id)
+            and self.has_pending_call
+        )
+
+    async def _live_frame(self) -> bytes | None:
+        base_url = _go2rtc_url(self.hass)
+        if base_url is None:
+            return None
+        self._coordinator.ring_frame_requests += 1
+        try:
+            for attempt in range(2):
+                async with _go2rtc_session(self.hass).get(
+                    urljoin(base_url, "api/frame.jpeg"),
+                    params={"src": self._stream_name},
+                    timeout=_REQUEST_TIMEOUT,
+                ) as resp:
+                    if resp.status == HTTPStatus.OK:
+                        # go2rtc answers 200 with no body when the source fails.
+                        return await resp.read() or None
+                    status = resp.status
+                if status == HTTPStatus.NOT_FOUND and attempt == 0:
+                    # A restarted go2rtc has forgotten the stream.
+                    _LOGGER.debug(
+                        "[abb] camera %s: go2rtc has no stream %s, registering again",
+                        self._door.name, self._stream_name,
+                    )
+                    await self._register_with_go2rtc()
+                    continue
+                _LOGGER.debug(
+                    "[abb] camera %s: go2rtc frame failed status=%s",
+                    self._door.name, status,
+                )
+                break
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.debug(
+                "[abb] camera %s: go2rtc frame error: %s", self._door.name, err
+            )
+        finally:
+            self._coordinator.ring_frame_requests -= 1
+        return None
 
     def _station_screenshot(self):
         station_id = str(self._door.station_id or "").strip()

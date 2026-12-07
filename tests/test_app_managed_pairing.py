@@ -1178,26 +1178,30 @@ def test_app_single_door_options_allow_fast() -> None:
     )
 
 
-def test_saving_options_keeps_the_ring_preview_switch_setting() -> None:
+def test_saving_options_keeps_the_switch_settings() -> None:
     module = _load_config_flow()
     doors = [{"name": "Synthetic Front", "station_id": "station-front"}]
     submitted = _options_input(module, module.UNLOCK_STRATEGY_FAST)
-    assert module.CONF_PREVIEW_BEFORE_ANSWER not in submitted
+    # Set by the Ring preview and Live still switches, not by the form.
+    keys = (module.CONF_PREVIEW_BEFORE_ANSWER, module.CONF_RING_LIVE_STILL)
+    for key in keys:
+        assert key not in submitted
 
-    for stored in (True, False):
-        entry = _options_entry(module, doors)
-        entry.options = {module.CONF_PREVIEW_BEFORE_ANSWER: stored}
-        result = _run(
-            module.ABBWelcomeOptionsFlow(entry).async_step_init(dict(submitted))
-        )
-        assert result["data"][module.CONF_PREVIEW_BEFORE_ANSWER] is stored
+        for stored in (True, False):
+            entry = _options_entry(module, doors)
+            entry.options = {key: stored}
+            result = _run(
+                module.ABBWelcomeOptionsFlow(entry).async_step_init(dict(submitted))
+            )
+            assert result["data"][key] is stored
 
     never_set = _run(
         module.ABBWelcomeOptionsFlow(_options_entry(module, doors)).async_step_init(
             dict(submitted)
         )
     )
-    assert module.CONF_PREVIEW_BEFORE_ANSWER not in never_set["data"]
+    for key in keys:
+        assert key not in never_set["data"]
 
 
 def test_pairing_progress_walks_each_stage_in_order() -> None:

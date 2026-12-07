@@ -27,6 +27,7 @@ from homeassistant.helpers.storage import Store
 from .const import (
     CONF_ALLOW_PICKUP,
     CONF_CAMERA_STILL_IMAGE,
+    CONF_RING_LIVE_STILL,
     CONF_PREVIEW_BEFORE_ANSWER,
     CONF_RING_VIDEO_SIZE,
     CONF_DEFAULT_UNLOCK_STATION_ID,
@@ -38,6 +39,7 @@ from .const import (
     CONF_UNLOCK_STRATEGY,
     DEFAULT_ALLOW_PICKUP,
     DEFAULT_CAMERA_STILL_IMAGE,
+    DEFAULT_RING_LIVE_STILL,
     DEFAULT_PREVIEW_BEFORE_ANSWER,
     DEFAULT_RING_VIDEO_SIZE,
     DEFAULT_LAN_RTSP_BIND_HOST,
@@ -412,6 +414,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry_data["camera_still_image"] = entry.options.get(
         CONF_CAMERA_STILL_IMAGE, DEFAULT_CAMERA_STILL_IMAGE
+    )
+    entry_data["ring_live_still"] = entry.options.get(
+        CONF_RING_LIVE_STILL, DEFAULT_RING_LIVE_STILL
     )
 
     lan_rtsp_host = str(entry.options.get(CONF_LAN_RTSP_HOST, "") or "").strip()
@@ -1574,6 +1579,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
         )
         entry_data["camera_still_image"] = entry.options.get(
             CONF_CAMERA_STILL_IMAGE, DEFAULT_CAMERA_STILL_IMAGE
+        )
+        entry_data["ring_live_still"] = entry.options.get(
+            CONF_RING_LIVE_STILL, DEFAULT_RING_LIVE_STILL
         )
         listener = entry_data.get("sip_listener")
         if listener is not None:
