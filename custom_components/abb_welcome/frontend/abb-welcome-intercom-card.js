@@ -2617,9 +2617,10 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     const panel = this._config.skin === "panel";
     const compact = this._config.skin === "compact";
     const intercomLayout = panel || compact;
+    const fullscreen = this._isFullscreen();
     refs.card.classList.toggle("panel-card", panel);
     refs.card.classList.toggle("compact-card", compact);
-    refs.panelState.classList.toggle("hidden", !intercomLayout);
+    refs.panelState.classList.toggle("hidden", !intercomLayout || fullscreen);
     const stateObj =
       this._hass && this._hass.states && this._hass.states[this._config.camera];
 
@@ -2643,10 +2644,12 @@ export class AbbWelcomeIntercomCard extends BaseElement {
       this._config
     );
     const ringing = ringMatchesStation(ringState, stationId);
-    refs.ringBadge.classList.toggle("hidden", !ringing || intercomLayout);
+    // The header is outside the media element that enters fullscreen.
+    const showRingBadge = ringing && (!intercomLayout || fullscreen);
+    refs.ringBadge.classList.toggle("hidden", !showRingBadge);
     const station = ringing && (ringState.attributes?.station_name || ringState.attributes?.station);
     const ringLabel = station ? `${s.ringing} · ${station}` : s.ringing;
-    if (ringing && !intercomLayout) refs.ringBadge.textContent = ringLabel;
+    if (showRingBadge) refs.ringBadge.textContent = ringLabel;
     if (intercomLayout) {
       // The monitor, not subscription success or microphone activity, owns "Live".
       const stateLabel = ringing ? ringLabel : !this._live ? s.panel_idle :
@@ -2684,7 +2687,6 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     refs.audioBtn.setAttribute("aria-label", audioAction);
     refs.audioBtn.title = audioAction;
     refs.audioBtn.classList.toggle("active", this._audioUnmuted && !refs.audioBtn.disabled);
-    const fullscreen = this._isFullscreen();
     const fullscreenAction = fullscreen ? s.exit_fullscreen : s.fullscreen;
     refs.fullscreenBtn.setAttribute("aria-label", fullscreenAction);
     refs.fullscreenBtn.title = fullscreenAction;
@@ -2762,7 +2764,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     const status = this._statusText();
     refs.status.textContent = status.text;
     refs.status.classList.toggle("error", status.error);
-    refs.overlayTop.classList.toggle("empty", !status.text && (!ringing || intercomLayout));
+    refs.overlayTop.classList.toggle("empty", !status.text && !showRingBadge);
   }
 }
 

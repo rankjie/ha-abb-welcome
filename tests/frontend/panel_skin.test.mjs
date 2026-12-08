@@ -71,6 +71,69 @@ function installBrowser(t) {
   return { attachedTracks, peers };
 }
 
+test("Fullscreen moves the matching ring status from the skin header into the media overlay", async (t) => {
+  installBrowser(t);
+  const { AbbWelcomeIntercomCard: Card } = await import(
+    "../../custom_components/abb_welcome/frontend/abb-welcome-intercom-card.js?panel-dom"
+  );
+  for (const skin of ["standard", "panel", "compact"]) {
+    await t.test(skin, () => {
+      const card = new Card();
+      card.setConfig({ ...config, skin });
+      card.connectedCallback();
+      try {
+        const root = card.shadowRoot;
+        const get = (selector) => root.querySelector(selector);
+        const media = get(".media");
+        const header = get(".header .panel-state");
+        const badge = get(".ring-badge");
+        const overlay = get(".overlay-top");
+        const setFullscreen = (active) => {
+          root.fullscreenElement = active ? media : null;
+          media.dispatchEvent(new Event("fullscreenchange"));
+        };
+        const setRing = (state, stationId = "station") => {
+          card.hass = {
+            language: "en",
+            states: {
+              [config.camera]: { state: "idle", attributes: { station_id: "station" } },
+              [config.ring_sensor]: {
+                state,
+                attributes: { station_id: stationId, station_name: "Portone" },
+              },
+            },
+          };
+        };
+        const standard = skin === "standard";
+        const assertRinging = (fullscreen) => {
+          const overlayRinging = standard || fullscreen;
+          assert.equal(hidden(badge), !overlayRinging, "ring badge visibility");
+          assert.equal(hidden(header), overlayRinging, "one visible ring announcement");
+          assert.equal(overlay.classList.contains("empty"), !overlayRinging);
+          assert.match((overlayRinging ? badge : header).textContent, /ringing.*Portone/i);
+        };
+
+        setRing("on");
+        assertRinging(false);
+        setFullscreen(true);
+        assertRinging(true);
+        setFullscreen(false);
+        assertRinging(false);
+
+        setFullscreen(true);
+        for (const [state, stationId] of [["off", "station"], ["on", "other"]]) {
+          setRing(state, stationId);
+          assert.ok(hidden(badge));
+          assert.ok(hidden(header));
+          assert.ok(overlay.classList.contains("empty"));
+        }
+      } finally {
+        card.disconnectedCallback();
+      }
+    });
+  }
+});
+
 test("Panel and Compact adapt PTT instructions and skin-only updates preserve live and unlock confirmation", async (t) => {
   const { attachedTracks, peers } = installBrowser(t);
   const { AbbWelcomeIntercomCard: Card } = await import(

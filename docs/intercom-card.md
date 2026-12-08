@@ -76,7 +76,8 @@ The card keeps a fixed layout: the video area is always 16:9 and the button
 row (**Live**, **Talk**, **Unlock**) never moves. Status messages, the ring
 badge (in Standard) and the unlock confirmation appear over the video instead
 of pushing the buttons down. In HaredCasa and Compact, the ring indicator is in
-the header.
+the header unless the card's video area is full screen, where it appears over
+the video.
 
 The video area reports these states in plain language:
 
