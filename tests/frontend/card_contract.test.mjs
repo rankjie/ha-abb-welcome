@@ -75,7 +75,7 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   for (const field of fields) {
     assert.ok(field && !field.required);
     assert.equal(field.default, "standard");
-    assert.deepEqual(field.selector.select.options.map((option) => option.value ?? option).sort(), ["panel", "standard"]);
+    assert.deepEqual(field.selector.select.options.map((option) => option.value), ["standard", "panel", "compact"]);
   }
   const labels = fields.map((field, index) => forms[index].computeLabel(field));
   assert.ok(labels.every((label) => typeof label === "string" && label.length));
@@ -83,7 +83,10 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   for (const [i, field] of fields.entries()) {
     assert.deepEqual(field.selector.select.options.find(option => option.value === "panel"),
       { value: "panel", label: "HaredCasa" });
+    assert.deepEqual(field.selector.select.options.find(option => option.value === "compact"),
+      { value: "compact", label: ["Compact", "Compatta"][i] });
     assert.match(forms[i].computeHelper(field), /HaredCasa/);
+    assert.match(forms[i].computeHelper(field), [/\bCompact\b/, /\bCompatta\b/][i]);
   }
   assert.equal(Card.getStubConfig().skin, "standard");
   // HA calls getConfigForm without an argument, after setting the document language.
@@ -94,14 +97,15 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   const appearance = builtIn.schema.find(field => field.name === "skin");
   assert.equal(builtIn.computeLabel(appearance), "Aspetto");
   assert.equal(appearance.selector.select.options.find(option => option.value === "panel").label, "HaredCasa");
+  assert.equal(appearance.selector.select.options.find(option => option.value === "compact").label, "Compatta");
 
   const card = new Card();
-  for (const skin of [undefined, null, "", "standard", "panel"]) {
+  for (const skin of [undefined, null, "", "standard", "panel", "compact"]) {
     const candidate = skin === undefined ? config : { ...config, skin };
     assert.doesNotThrow(() => forms[0].assertConfig(candidate));
     assert.doesNotThrow(() => card.setConfig(candidate));
   }
-  for (const skin of ["Panel", "wrong", true]) {
+  for (const skin of ["Panel", "Compact", "Compatta", "wrong", true]) {
     const candidate = { ...config, skin };
     assert.throws(() => forms[0].assertConfig(candidate), /skin/i);
     assert.throws(() => card.setConfig(candidate), /skin/i);

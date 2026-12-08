@@ -1,4 +1,4 @@
-/* Panel skin contract through the custom element and its real event handlers. */
+/* Panel and Compact skin contract through the custom element and its real event handlers. */
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -71,14 +71,16 @@ function installBrowser(t) {
   return { attachedTracks, peers };
 }
 
-test("Panel adapts PTT instructions and skin-only updates preserve live and unlock confirmation", async (t) => {
+test("Panel and Compact adapt PTT instructions and skin-only updates preserve live and unlock confirmation", async (t) => {
   const { attachedTracks, peers } = installBrowser(t);
   const { AbbWelcomeIntercomCard: Card } = await import(
     "../../custom_components/abb_welcome/frontend/abb-welcome-intercom-card.js?panel-dom"
   );
 
-  for (const [mode, instruction] of [["toggle", /tocca per spegnere/i], ["hold", /rilascia per spegnere/i]]) {
-    await t.test(mode, async () => {
+  const modes = [["toggle", /tocca per spegnere/i], ["hold", /rilascia per spegnere/i]];
+  const cases = ["panel", "compact"].flatMap(skin => modes.map(mode => [skin, ...mode]));
+  for (const [skin, mode, instruction] of cases) {
+    await t.test(`${skin} / ${mode}`, async () => {
       const subscriptions = [];
       const released = [];
       const presses = [];
@@ -111,14 +113,19 @@ test("Panel adapts PTT instructions and skin-only updates preserve live and unlo
       try {
         const root = card.shadowRoot;
         const get = (selector) => root.querySelector(selector);
-        for (const skin of [undefined, "standard", null, ""]) {
-          card.setConfig(skin === undefined ? standard : { ...standard, skin });
-          assert.equal(get("ha-card").classList.contains("panel-card"), false);
+        const assertSkin = (selected) => {
+          for (const variant of ["panel", "compact"]) {
+            assert.equal(get("ha-card").classList.contains(`${variant}-card`), selected === variant);
+          }
+        };
+        for (const value of [undefined, "standard", null, ""]) {
+          card.setConfig(value === undefined ? standard : { ...standard, skin: value });
+          assertSkin("standard");
           assert.ok(hidden(get(".panel-state")));
         }
-        const panel = { ...standard, skin: "panel" };
-        card.setConfig(panel);
-        assert.ok(get("ha-card").classList.contains("panel-card"));
+        const skinned = { ...standard, skin };
+        card.setConfig(skinned);
+        assertSkin(skin);
         assert.ok(!hidden(get(".header .panel-state")));
         assert.ok(get(".header .panel-state ha-icon"));
         assert.equal(get(".panel-state-label").textContent, "A riposo");
@@ -140,7 +147,7 @@ test("Panel adapts PTT instructions and skin-only updates preserve live and unlo
         assert.ok(!hidden(get(".ring-badge")));
         assert.match(get(".ring-badge").textContent, /ringing.*Portone/i);
         card.hass = hass;
-        card.setConfig(panel);
+        card.setConfig(skinned);
 
         click(get(".live-btn"));
         await tick();
@@ -174,14 +181,22 @@ test("Panel adapts PTT instructions and skin-only updates preserve live and unlo
         assert.equal(get(".panel-state-label").textContent, "Video interrotto");
 
         // A skin-only update cannot hang up, detach the microphone or replace the video.
-        card.setConfig(standard);
-        assert.ok(hidden(get(".panel-state")));
-        assert.equal(get("video"), video);
-        assert.equal(track.readyState, "live");
-        assert.equal(attachedTracks.at(-1), track);
-        assert.deepEqual(released, []);
-        assert.equal(subscriptions.length, 2);
-        assert.notEqual(peer.signalingState, "closed");
+        const otherSkin = skin === "panel" ? "compact" : "panel";
+        for (const next of [{ ...standard, skin: otherSkin }, standard]) {
+          card.setConfig(next);
+          assertSkin(next.skin ?? "standard");
+          assert.equal(hidden(get(".panel-state")), !next.skin);
+          if (next.skin) {
+            assert.equal(get(".panel-state-label").textContent, "Video interrotto");
+            assert.equal(get(".panel-mic-icon").icon, "mdi:microphone");
+          }
+          assert.equal(get("video"), video);
+          assert.equal(track.readyState, "live");
+          assert.equal(attachedTracks.at(-1), track);
+          assert.deepEqual(released, []);
+          assert.equal(subscriptions.length, 2);
+          assert.notEqual(peer.signalingState, "closed");
+        }
 
         if (mode === "hold") ptt.dispatchEvent(new Event("pointerup"));
         else click(ptt);
@@ -193,7 +208,8 @@ test("Panel adapts PTT instructions and skin-only updates preserve live and unlo
         const focused = root.activeElement;
         assert.equal(focused, get(".confirm-no"));
         assert.deepEqual(presses, []);
-        card.setConfig(panel);
+        card.setConfig(skinned);
+        assertSkin(skin);
         assert.equal(root.activeElement, focused);
         assert.ok(!hidden(get(".confirm-wrap")));
         assert.equal(get("video"), video);

@@ -106,7 +106,7 @@ class FakeRoot extends FakeNode {
         ".confirm-yes",
         ".confirm-no",
         ".call-history",
-        ".history-summary",
+        ".history-label",
         ".history-refresh",
         ".history-photo-switch",
         ".history-photo-label",
@@ -233,14 +233,14 @@ test("native video unmute and mic-denied retry work through the real card", asyn
       requests.push({ path, ...options });
       return nextResponse(path);
     } };
-    const { history, historySummary, historyList, historyRefresh, historyStatus,
+    const { history, historyLabel, historyList, historyRefresh, historyStatus,
       historyPhotoSwitch, historyPhotoLabel, media } = card._refs;
     const toggle = history.listeners.get("toggle");
     const togglePhotos = (enabled) => {
       historyPhotoSwitch.checked = enabled;
       historyPhotoSwitch.listeners.get("change")({ currentTarget: historyPhotoSwitch });
     };
-    assert.equal(historySummary.textContent, "Call history");
+    assert.equal(historyLabel.textContent, "Call history");
     assert.equal(history.classList.contains("hidden"), false);
     assert.equal(history.open === true, false);
     assert.equal(requests.length, 0);
