@@ -19,6 +19,7 @@ test("built-in editor exposes the supported configuration fields", () => {
   assert.deepEqual(form.schema.map(({ name }) => name), [
     "camera",
     "name",
+    "skin",
     "unlock_button",
     "ring_sensor",
     "station_id",
@@ -64,4 +65,41 @@ test("entity suggestion follows the required { config } shape", () => {
     },
   });
   assert.equal(entitySuggestion(hass, "light.nope"), null);
+});
+
+test("skin is optional, validated and offered by the built-in editor in IT and EN", (t) => {
+  const Card = AbbWelcomeIntercomCard;
+  const config = { camera: "camera.door" };
+  const forms = ["en", "it"].map((language) => Card.getConfigForm({ language }));
+  const fields = forms.map((form) => form.schema.find(({ name }) => name === "skin"));
+  for (const field of fields) {
+    assert.ok(field && !field.required);
+    assert.equal(field.default, "standard");
+    assert.deepEqual(field.selector.select.options.map((option) => option.value ?? option).sort(), ["panel", "standard"]);
+  }
+  const labels = fields.map((field, index) => forms[index].computeLabel(field));
+  assert.ok(labels.every((label) => typeof label === "string" && label.length));
+  assert.notEqual(...labels);
+  assert.deepEqual(fields.map(field => field.selector.select.options[1].label), ["Panel", "Pannello"]);
+  assert.equal(Card.getStubConfig().skin, "standard");
+  // HA calls getConfigForm without an argument, after setting the document language.
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: { documentElement: { lang: "it-IT" } } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "document", previous) : delete globalThis.document);
+  const builtIn = Card.getConfigForm();
+  const appearance = builtIn.schema.find(field => field.name === "skin");
+  assert.equal(builtIn.computeLabel(appearance), "Aspetto");
+  assert.equal(appearance.selector.select.options[1].label, "Pannello");
+
+  const card = new Card();
+  for (const skin of [undefined, null, "", "standard", "panel"]) {
+    const candidate = skin === undefined ? config : { ...config, skin };
+    assert.doesNotThrow(() => forms[0].assertConfig(candidate));
+    assert.doesNotThrow(() => card.setConfig(candidate));
+  }
+  for (const skin of ["Panel", "wrong", true]) {
+    const candidate = { ...config, skin };
+    assert.throws(() => forms[0].assertConfig(candidate), /skin/i);
+    assert.throws(() => card.setConfig(candidate), /skin/i);
+  }
 });

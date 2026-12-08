@@ -1,125 +1,10 @@
 /* Keyboard and confirmation UX regressions for the actual card element. */
 
 import { test } from "node:test";
+import { getEventListeners } from "node:events";
 import assert from "node:assert/strict";
 
-class FakeClassList {
-  constructor() {
-    this.values = new Set();
-  }
-  toggle(name, force) {
-    const add = force === undefined ? !this.values.has(name) : force;
-    if (add) this.values.add(name);
-    else this.values.delete(name);
-    return add;
-  }
-  contains(name) {
-    return this.values.has(name);
-  }
-}
-
-class FakeNode {
-  constructor(root = null) {
-    this.root = root;
-    this.classList = new FakeClassList();
-    this.listeners = new Map();
-    this.attributes = new Map();
-    this.children = [];
-    this.disabled = false;
-    this.textContent = "";
-    this.innerHTML = "";
-  }
-  addEventListener(name, callback) {
-    if (!this.listeners.has(name)) this.listeners.set(name, new Set());
-    this.listeners.get(name).add(callback);
-  }
-  removeEventListener(name, callback) {
-    this.listeners.get(name)?.delete(callback);
-  }
-  dispatch(name, event = {}) {
-    for (const callback of this.listeners.get(name) || []) callback(event);
-  }
-  appendChild(child) {
-    this.children.push(child);
-    child.parent = this;
-  }
-  replaceChildren() {
-    this.children = [];
-    this.textContent = "";
-  }
-  setAttribute(name, value) {
-    this.attributes.set(name, String(value));
-  }
-  setPointerCapture() {}
-  focus() {
-    if (this.root) this.root.activeElement = this;
-    if (globalThis.document) globalThis.document.activeElement = this;
-  }
-  remove() {
-    this.removed = true;
-  }
-}
-
-class FakeVideo extends FakeNode {
-  removeEventListener(name, callback) {
-    super.removeEventListener(name, callback);
-  }
-  play() {
-    return Promise.resolve();
-  }
-}
-
-class FakeRoot extends FakeNode {
-  constructor() {
-    super();
-    this.nodes = new Map();
-    for (const selector of [
-      ".name",
-      ".ring-badge",
-      ".media",
-      ".placeholder",
-      ".placeholder-text",
-      ".status",
-      ".overlay-top",
-      ".live-btn",
-      ".audio-btn",
-      ".video-tools",
-      ".fullscreen-btn",
-      ".ptt-btn",
-      ".play-btn",
-      ".audio-info",
-      ".mic-info",
-      ".mic-summary",
-      ".mic-detail",
-      ".unlock-btn",
-      ".confirm-wrap",
-      ".confirm-label",
-      ".confirm-yes",
-      ".confirm-no",
-      ".call-history",
-      ".history-summary",
-      ".history-refresh",
-      ".history-photo-switch",
-      ".history-photo-label",
-      ".history-latest",
-      "#history-latest-picture",
-      ".history-status",
-      ".history-list",
-    ]) {
-      this.nodes.set(selector, new FakeNode(this));
-    }
-  }
-  querySelector(selector) {
-    return this.nodes.get(selector) || null;
-  }
-}
-
-class FakeHTMLElement {
-  attachShadow() {
-    this.shadowRoot = new FakeRoot();
-    return this.shadowRoot;
-  }
-}
+import { TestElement, TestHTMLElement } from "./_card_dom.mjs";
 
 function listenerStore() {
   const listeners = new Map();
@@ -162,7 +47,7 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
   const timers = new Map();
   let nextTimer = 0;
 
-  globalThis.HTMLElement = FakeHTMLElement;
+  globalThis.HTMLElement = TestHTMLElement;
   globalThis.customElements = {
     get: (name) => registry.get(name),
     define: (name, constructor) => registry.set(name, constructor),
@@ -186,7 +71,7 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
     activeElement: null,
     createElement(tag) {
       assert.equal(tag, "video");
-      return new FakeVideo();
+      return new TestElement("video");
     },
   };
   Object.defineProperty(globalThis, "navigator", {
@@ -277,12 +162,12 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
   // it. Releasing the pointer, leaving the button or losing focus does not.
   card._config = { ...card._config, talk_mode: undefined };
   card._render();
-  assert.equal(ptt.textContent, "Talk");
+  assert.equal(card._refs.pttLabel.textContent, "Talk");
   ptt.dispatch("click");
   await settle();
   const toggled = attachments.at(-1);
   assert.equal(toggled.readyState, "live");
-  assert.equal(ptt.textContent, "Tap to stop");
+  assert.equal(card._refs.pttLabel.textContent, "Tap to stop");
   assert.equal(ptt.classList.contains("talking"), true);
   for (const name of ["pointerup", "pointerleave", "lostpointercapture", "focusout"]) {
     ptt.dispatch(name, {});
@@ -296,7 +181,7 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
   await settle();
   assert.equal(toggled.readyState, "ended");
   assert.equal(attachments.at(-1), null);
-  assert.equal(ptt.textContent, "Talk");
+  assert.equal(card._refs.pttLabel.textContent, "Talk");
   card._config = { ...card._config, talk_mode: "hold" };
 
   // The form editor invokes these callbacks with its own `this`; callers may
@@ -373,7 +258,7 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
   unlock.dispatch("click");
   card._refs.confirmYes.dispatch("click");
   assert.equal(card._unlock.state, "busy");
-  const outsideCard = new FakeNode();
+  const outsideCard = new TestElement("outside");
   card.shadowRoot.activeElement = null;
   globalThis.document.activeElement = outsideCard;
   pendingUnlocks.shift()();
@@ -387,7 +272,7 @@ test("the card preserves keyboard holds and accessible unlock confirmation UX", 
   );
 
   assert.equal(windowEvents.listeners.get("keyup")?.size, 1);
-  assert.equal(ptt.listeners.get("focusout")?.size, 1);
+  assert.equal(getEventListeners(ptt, "focusout").length, 1);
   card.disconnectedCallback();
   assert.equal(windowEvents.listeners.get("keyup")?.size, 0);
   assert.equal(windowEvents.listeners.get("pointerup")?.size, 0);

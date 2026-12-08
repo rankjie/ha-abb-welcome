@@ -76,7 +76,10 @@ class FakeRoot extends FakeNode {
     super();
     this.nodes = new Map(
       [
+        "ha-card",
         ".name",
+        ".panel-state",
+        ".panel-state-label",
         ".ring-badge",
         ".media",
         ".placeholder",
@@ -88,12 +91,16 @@ class FakeRoot extends FakeNode {
         ".mic-summary",
         ".mic-detail",
         ".live-btn",
+        ".live-label",
         ".play-btn",
         ".audio-btn",
         ".video-tools",
         ".fullscreen-btn",
         ".ptt-btn",
+        ".ptt-label",
+        ".ptt-hint",
         ".unlock-btn",
+        ".unlock-label",
         ".confirm-wrap",
         ".confirm-label",
         ".confirm-yes",
@@ -377,7 +384,7 @@ test("native video unmute and mic-denied retry work through the real card", asyn
     activatePlaceholder();
     assert.equal(startLive.mock.callCount(), 1);
     assert.equal(liveBtn.focused, true);
-    assert.equal(liveBtn.textContent, "Stop");
+    assert.equal(card._refs.liveLabel.textContent, "Stop");
     assert.equal(placeholder.disabled, true);
     assert.equal(placeholderText.textContent, "Connecting…");
     activatePlaceholder();
@@ -390,7 +397,7 @@ test("native video unmute and mic-denied retry work through the real card", asyn
   card._mountPlayer();
   card._live = "starting";
   card._render();
-  assert.equal(card._refs.liveBtn.textContent, "Stop");
+  assert.equal(card._refs.liveLabel.textContent, "Stop");
   assert.equal(card._refs.liveBtn.disabled, false);
 
   card._live = true;
