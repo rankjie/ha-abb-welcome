@@ -80,7 +80,11 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   const labels = fields.map((field, index) => forms[index].computeLabel(field));
   assert.ok(labels.every((label) => typeof label === "string" && label.length));
   assert.notEqual(...labels);
-  assert.deepEqual(fields.map(field => field.selector.select.options[1].label), ["Panel", "Pannello"]);
+  for (const [i, field] of fields.entries()) {
+    assert.deepEqual(field.selector.select.options.find(option => option.value === "panel"),
+      { value: "panel", label: "HaredCasa" });
+    assert.match(forms[i].computeHelper(field), /HaredCasa/);
+  }
   assert.equal(Card.getStubConfig().skin, "standard");
   // HA calls getConfigForm without an argument, after setting the document language.
   const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
@@ -89,7 +93,7 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   const builtIn = Card.getConfigForm();
   const appearance = builtIn.schema.find(field => field.name === "skin");
   assert.equal(builtIn.computeLabel(appearance), "Aspetto");
-  assert.equal(appearance.selector.select.options[1].label, "Pannello");
+  assert.equal(appearance.selector.select.options.find(option => option.value === "panel").label, "HaredCasa");
 
   const card = new Card();
   for (const skin of [undefined, null, "", "standard", "panel"]) {

@@ -41,7 +41,7 @@ unlock_button: button.entry_unlock
 ring_sensor: binary_sensor.entry_ringing
 talk_mode: toggle        # or hold
 start_with_sound: true   # false starts Live muted
-skin: panel              # or standard; omitted means standard
+skin: panel              # HaredCasa; omit for Standard
 ```
 
 Entity ids in the example are placeholders. Select entities from the local
@@ -49,14 +49,15 @@ installation rather than copying them unchanged.
 
 ## Appearance
 
-Choose **Standard** or **Panel** (**Pannello** in Italian) in the editor's
-**Appearance** dropdown, or set `skin` in YAML. This choice applies to each
-card instance. `standard` and an omitted `skin` use the Standard appearance;
-`panel` uses a compact intercom-panel appearance inspired by HAREDCASA's
+Choose **Standard** or **HaredCasa** in the editor's **Appearance** dropdown.
+The choice applies only to this card. Standard is the default when `skin` is
+omitted. HaredCasa keeps its original YAML value, `skin: panel`, so cards set
+to **Panel** (**Pannello** in Italian) need no changes. Its dark keys and amber
+icons are inspired by HAREDCASA's
 [dashboard examples in PR #42](https://github.com/rankjie/ha-abb-welcome/pull/42).
-Panel is designed for both 320-pixel mobile widths and tablet layouts. It
+HaredCasa is designed for both 320-pixel mobile widths and tablet layouts. It
 shows the ringing indicator in the header; Standard shows it over the video.
-Panel uses amber for an active microphone, while Standard uses green. Video,
+HaredCasa uses amber for an active microphone, while Standard uses green. Video,
 microphone and hold-mode states remain visible in both appearances. The choice
 changes presentation only, not backend behavior or the actions performed.
 
@@ -70,7 +71,7 @@ connection, or playback is active.
 The card keeps a fixed layout: the video area is always 16:9 and the button
 row (**Live**, **Talk**, **Unlock**) never moves. Status messages, the ring
 badge (in Standard) and the unlock confirmation appear over the video instead
-of pushing the buttons down. In Panel, the ring indicator is in the header.
+of pushing the buttons down. In HaredCasa, the ring indicator is in the header.
 
 The video area reports these states in plain language:
 
@@ -129,7 +130,7 @@ Start Live before using **Talk**. `talk_mode` chooses how the button works:
   it, releasing outside the button, or moving keyboard focus away turns the
   microphone off.
 
-While the microphone is on, Standard shows a green **MIC ON** button. Panel
+While the microphone is on, Standard shows a green **MIC ON** button. HaredCasa
 shows an amber **Microphone on** button with **Tap to turn off** or
 **Release to turn off**, depending on the selected mode. Turning it off detaches the track while
 the same live video and listening session continue. In both modes, leaving the
