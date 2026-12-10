@@ -80,13 +80,18 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   const labels = fields.map((field, index) => forms[index].computeLabel(field));
   assert.ok(labels.every((label) => typeof label === "string" && label.length));
   assert.notEqual(...labels);
+  const compactHelp = [
+    "Compact follows the dashboard theme with edge-to-edge video and a shorter control strip.",
+    "Compatta segue il tema della dashboard, con video a tutta larghezza e una fascia comandi più bassa.",
+  ];
   for (const [i, field] of fields.entries()) {
     assert.deepEqual(field.selector.select.options.find(option => option.value === "panel"),
       { value: "panel", label: ["Panel", "Pannello"][i] });
     assert.deepEqual(field.selector.select.options.find(option => option.value === "compact"),
       { value: "compact", label: ["Compact", "Compatta"][i] });
-    assert.match(forms[i].computeHelper(field), [/\bPanel\b/, /\bPannello\b/][i]);
-    assert.match(forms[i].computeHelper(field), [/\bCompact\b/, /\bCompatta\b/][i]);
+    const helper = forms[i].computeHelper(field);
+    assert.match(helper, [/\bPanel\b/, /\bPannello\b/][i]);
+    assert.ok(helper.includes(compactHelp[i]), helper);
   }
   assert.equal(Card.getStubConfig().skin, "standard");
   // HA calls getConfigForm without an argument, after setting the document language.
@@ -98,6 +103,7 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   assert.equal(builtIn.computeLabel(appearance), "Aspetto");
   assert.equal(appearance.selector.select.options.find(option => option.value === "panel").label, "Pannello");
   assert.equal(appearance.selector.select.options.find(option => option.value === "compact").label, "Compatta");
+  assert.ok(builtIn.computeHelper(appearance).includes(compactHelp[1]));
 
   const card = new Card();
   for (const skin of [undefined, null, "", "standard", "panel", "compact"]) {

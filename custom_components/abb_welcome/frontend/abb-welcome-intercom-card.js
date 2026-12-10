@@ -216,7 +216,7 @@ const FORM_STRINGS = {
     helpers: {
       camera: "Choose the ABB Welcome camera for this entrance.",
       name: "Optional short title, for example Entrance. Empty uses the camera name.",
-      skin: "Standard (default) follows the dashboard theme. Panel has dark keys and amber icons; Compact has a light control strip and edge-to-edge video.",
+      skin: "Standard (default) follows the dashboard theme. Panel has dark keys and amber icons. Compact follows the dashboard theme with edge-to-edge video and a shorter control strip.",
       unlock_button: "Leave empty for safe automatic discovery. An override may control another button: check the target shown before confirming.",
       ring_sensor: "Leave empty to discover the ABB ring sensor. Override only when automatic discovery cannot identify it.",
       station_id: "Normally leave empty: read from the camera. Only enter the exact ABB station ID if its metadata is missing; this is not an entity ID.",
@@ -231,7 +231,7 @@ const FORM_STRINGS = {
     helpers: {
       camera: "Seleziona la camera ABB Welcome di questo ingresso.",
       name: "Titolo breve facoltativo, ad esempio Ingresso. Se vuoto usa il nome della camera.",
-      skin: "Standard (predefinita) segue il tema della dashboard. Pannello ha tasti scuri e icone ambra; Compatta ha comandi su una fascia chiara e video a tutta larghezza.",
+      skin: "Standard (predefinita) segue il tema della dashboard. Pannello ha tasti scuri e icone ambra. Compatta segue il tema della dashboard, con video a tutta larghezza e una fascia comandi più bassa.",
       unlock_button: "Lascia vuoto per il rilevamento automatico sicuro. Un override può comandare un altro pulsante: verifica il destinatario prima di confermare.",
       ring_sensor: "Lascia vuoto per rilevare il sensore squillo ABB. Impostalo solo se il rilevamento automatico non riesce a identificarlo.",
       station_id: "Normalmente lascia vuoto: viene letto dalla camera. Inserisci l'ID ABB esatto solo se manca nei metadati; non è un ID entità.",
@@ -1403,23 +1403,41 @@ const PANEL_CSS = `
 // of the card itself, so a narrow dashboard column stays usable on a tablet.
 const COMPACT_CSS = `
   ha-card.compact-card {
-    --paper: #fcfbf6; --ink: #243332; --muted: #4a605d; --teal: #096662; --line: #dedfd6;
-    --primary-text-color: var(--ink); --secondary-text-color: var(--muted);
-    --primary-color: var(--teal); --secondary-background-color: var(--paper); --divider-color: var(--line);
+    /* Read HA's active theme without redefining tokens inside the card. */
+    --compact-surface: var(--ha-card-background, var(--card-background-color, #fff));
+    --compact-ink: var(--primary-text-color, #213038);
+    --compact-muted: var(--secondary-text-color, var(--compact-ink));
+    --compact-line: var(--ha-card-border-color, var(--divider-color, #dedfd6));
+    --compact-success: var(--success-color, #378371);
+    --compact-warning: var(--warning-color, #c3771e);
+    --compact-live: var(--compact-ink);
+    --compact-ring: var(--compact-ink);
+    --compact-mic-fill: var(--secondary-background-color, var(--compact-surface));
+    --compact-ring-fill: var(--compact-mic-fill);
     --panel-icon-size: 22px;
     display: block; box-sizing: border-box; width: 100%; container-type: inline-size;
-    color-scheme: light; color: var(--ink); background: var(--paper);
-    border: 1px solid var(--line); border-radius: 14px; box-shadow: none;
+    color: var(--compact-ink); background-color: var(--compact-surface);
+    border: 1px solid var(--compact-line); border-radius: 14px; box-shadow: none;
     font: 500 14px/1.2 system-ui, sans-serif;
   }
+  @supports (color: color-mix(in srgb, black, white)) {
+    ha-card.compact-card {
+      /* Derive state foregrounds from readable theme text, not raw status colors. */
+      --compact-live: color-mix(in srgb, var(--compact-ink) 70%, var(--compact-success));
+      --compact-ring: color-mix(in srgb, var(--compact-ink) 70%, var(--compact-warning));
+      --compact-mic-fill: color-mix(in srgb, var(--card-background-color, #fff) 82%, var(--compact-success));
+      --compact-ring-fill: color-mix(in srgb, var(--card-background-color, #fff) 84%, var(--compact-warning));
+    }
+  }
   .compact-card .header { min-height: 48px; gap: 12px; padding: 6px 14px; }
-  .compact-card .name { font-size: 17px; font-weight: 680; letter-spacing: -.025em; }
-  .compact-card .panel-state { color: var(--muted); font-size: 12px; font-weight: 650; }
+  .compact-card .name { color: var(--compact-ink); font-size: 17px; font-weight: 680; letter-spacing: -.025em; }
+  .compact-card .panel-state { color: var(--compact-muted); font-size: 12px; font-weight: 650; }
   .compact-card .panel-state:not(.ringing)::before {
     content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
   }
-  .compact-card .panel-state.ringing { color: #88500a; }
-  .compact-card .panel-state.playing { color: var(--teal); }
+  .compact-card .panel-state.ringing { color: var(--compact-ring); }
+  .compact-card .panel-state.playing { color: var(--compact-live); }
+  .compact-card .ring-badge { color: var(--compact-ring); background: var(--compact-ring-fill); }
   .compact-card .placeholder { gap: 7px; color: #d7e3df; }
   .compact-card .placeholder-text { font-size: 1em; }
   .compact-card .panel-video-icon { --panel-icon-size: 24px; color: inherit; }
@@ -1429,18 +1447,18 @@ const COMPACT_CSS = `
   }
   .compact-card .controls button.btn {
     position: relative; box-sizing: border-box; min-height: 74px; gap: 3px; padding: 3px;
-    color: var(--ink); background: transparent; border: 0; border-radius: 0;
+    color: var(--compact-ink); background: transparent; border: 0; border-radius: 0;
     font: inherit; font-weight: 650; white-space: normal; overflow-wrap: anywhere;
   }
   .compact-card .controls button + button::after {
-    content: ""; position: absolute; inset-block: 10px; inset-inline-start: 0; width: 1px; background: var(--line);
+    content: ""; position: absolute; inset-block: 10px; inset-inline-start: 0; width: 1px; background: var(--compact-line);
   }
-  .compact-card .live-btn .panel-icon { color: var(--teal); }
-  .compact-card .controls .ptt-btn:disabled { opacity: 1; color: #68756f; }
-  .compact-card .controls .ptt-btn.talking { color: var(--teal); background: #e2efe9; }
-  .compact-card .controls .ptt-btn.connecting { color: #774700; background: #f7edda; }
+  .compact-card .live-btn .panel-icon { color: var(--compact-live); }
+  .compact-card .controls .ptt-btn:disabled { opacity: 1; color: var(--compact-muted); }
+  .compact-card .controls .ptt-btn.talking { color: var(--compact-live); background: var(--compact-mic-fill); }
+  .compact-card .controls .ptt-btn.connecting { color: var(--compact-ring); background: var(--compact-ring-fill); }
   .compact-card .ptt-copy { display: flex; flex-direction: column; min-width: 0; }
-  .compact-card .ptt-btn.talking .ptt-copy { color: #114f49; font-size: 13px; line-height: 1.25; }
+  .compact-card .ptt-btn.talking .ptt-copy { font-size: 13px; line-height: 1.25; }
   .compact-card .ptt-btn.talking .ptt-label { font-weight: bolder; }
   .compact-card .ptt-hint { margin-top: 2px; font-size: 12px; font-weight: 450; }
   .compact-card .video-tools { bottom: 6px; right: 6px; gap: 4px; }
@@ -1448,10 +1466,10 @@ const COMPACT_CSS = `
     box-sizing: border-box; width: 44px; height: 44px; --panel-icon-size: 18px;
     background: rgb(16 23 22 / 78%); border: 1px solid rgb(255 255 255 / 32%); border-radius: 12px;
   }
-  .compact-card .call-history { padding: 0 14px; }
+  .compact-card .call-history { padding: 0 14px; border-top-color: var(--compact-line); }
   .compact-card .history-summary {
     display: flex; justify-content: space-between; align-items: center; min-height: 44px;
-    list-style: none; color: var(--muted); font-size: 12px; line-height: 1.2; font-weight: 650;
+    list-style: none; color: var(--compact-muted); font-size: 12px; line-height: 1.2; font-weight: 650;
   }
   .compact-card .history-summary::-webkit-details-marker { display: none; }
   .compact-card .compact-history-icon { display: inline-flex; --mdc-icon-size: 16px; width: 16px; height: 16px; }

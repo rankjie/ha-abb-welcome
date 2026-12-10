@@ -58,8 +58,9 @@ from the design by [@HAREDCASA](https://github.com/HAREDCASA) in the
 Panel is designed for both 320-pixel mobile widths and tablet layouts. It
 shows the ringing indicator in the header; Standard shows it over the video.
 Panel uses amber for an active microphone, while Standard uses green.
-Compact uses a light layout with an edge-to-edge 16:9 video area and a compact
-row of labelled controls, with a wider central Talk button. It shows the ring
+Compact follows the active Home Assistant theme without a separate setting.
+It has an edge-to-edge 16:9 video area, a compact row of labelled controls and
+a wider central Talk button. It shows the ring
 indicator in the header and never displays a photo in standby. Video,
 microphone and hold-mode states remain visible in all appearances. The choice
 changes presentation only, not backend behavior or the actions performed.
@@ -136,7 +137,8 @@ Start Live before using **Talk**. `talk_mode` chooses how the button works:
   microphone off.
 
 While the microphone is on, Standard shows a green **MIC ON** button. Panel
-shows an amber **Microphone on** button; Compact highlights it in teal. Both
+shows an amber **Microphone on** button; Compact highlights it with the theme's
+success color. Both
 show **Tap to turn off** or **Release to turn off**, depending on the selected
 mode. Turning it off detaches the track while
 the same live video and listening session continue. In both modes, leaving the
