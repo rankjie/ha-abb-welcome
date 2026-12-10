@@ -82,10 +82,10 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   assert.notEqual(...labels);
   for (const [i, field] of fields.entries()) {
     assert.deepEqual(field.selector.select.options.find(option => option.value === "panel"),
-      { value: "panel", label: "HaredCasa" });
+      { value: "panel", label: ["Panel", "Pannello"][i] });
     assert.deepEqual(field.selector.select.options.find(option => option.value === "compact"),
       { value: "compact", label: ["Compact", "Compatta"][i] });
-    assert.match(forms[i].computeHelper(field), /HaredCasa/);
+    assert.match(forms[i].computeHelper(field), [/\bPanel\b/, /\bPannello\b/][i]);
     assert.match(forms[i].computeHelper(field), [/\bCompact\b/, /\bCompatta\b/][i]);
   }
   assert.equal(Card.getStubConfig().skin, "standard");
@@ -96,7 +96,7 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
   const builtIn = Card.getConfigForm();
   const appearance = builtIn.schema.find(field => field.name === "skin");
   assert.equal(builtIn.computeLabel(appearance), "Aspetto");
-  assert.equal(appearance.selector.select.options.find(option => option.value === "panel").label, "HaredCasa");
+  assert.equal(appearance.selector.select.options.find(option => option.value === "panel").label, "Pannello");
   assert.equal(appearance.selector.select.options.find(option => option.value === "compact").label, "Compatta");
 
   const card = new Card();
@@ -105,7 +105,7 @@ test("skin is optional, validated and offered by the built-in editor in IT and E
     assert.doesNotThrow(() => forms[0].assertConfig(candidate));
     assert.doesNotThrow(() => card.setConfig(candidate));
   }
-  for (const skin of ["Panel", "Compact", "Compatta", "wrong", true]) {
+  for (const skin of ["Panel", "Pannello", "Compact", "Compatta", "wrong", true]) {
     const candidate = { ...config, skin };
     assert.throws(() => forms[0].assertConfig(candidate), /skin/i);
     assert.throws(() => card.setConfig(candidate), /skin/i);

@@ -41,7 +41,7 @@ unlock_button: button.entry_unlock
 ring_sensor: binary_sensor.entry_ringing
 talk_mode: toggle        # or hold
 start_with_sound: true   # false starts Live muted
-skin: panel              # HaredCasa; use compact for Compact, or omit for Standard
+skin: panel              # Panel; use compact for Compact, or omit for Standard
 ```
 
 Entity ids in the example are placeholders. Select entities from the local
@@ -49,16 +49,15 @@ installation rather than copying them unchanged.
 
 ## Appearance
 
-Choose **Standard**, **HaredCasa**, or **Compact** (**Compatta** in Italian)
-in the editor's **Appearance** dropdown.
+Choose **Standard**, **Panel** (**Pannello** in Italian), or **Compact**
+(**Compatta** in Italian) in the editor's **Appearance** dropdown.
 The choice applies only to this card. Standard is the default when `skin` is
-omitted. HaredCasa keeps its original YAML value, `skin: panel`, so cards set
-to **Panel** (**Pannello** in Italian) need no changes. Its dark keys and amber
-icons are inspired by HAREDCASA's
+omitted. Panel uses `skin: panel`. Its dark buttons and amber icons are adapted
+from the design by [@HAREDCASA](https://github.com/HAREDCASA) in the
 [dashboard examples in PR #42](https://github.com/rankjie/ha-abb-welcome/pull/42).
-HaredCasa is designed for both 320-pixel mobile widths and tablet layouts. It
+Panel is designed for both 320-pixel mobile widths and tablet layouts. It
 shows the ringing indicator in the header; Standard shows it over the video.
-HaredCasa uses amber for an active microphone, while Standard uses green.
+Panel uses amber for an active microphone, while Standard uses green.
 Compact uses a light layout with an edge-to-edge 16:9 video area and a compact
 row of labelled controls, with a wider central Talk button. It shows the ring
 indicator in the header and never displays a photo in standby. Video,
@@ -75,7 +74,7 @@ connection, or playback is active.
 The card keeps a fixed layout: the video area is always 16:9 and the button
 row (**Live**, **Talk**, **Unlock**) never moves. Status messages, the ring
 badge (in Standard) and the unlock confirmation appear over the video instead
-of pushing the buttons down. In HaredCasa and Compact, the ring indicator is in
+of pushing the buttons down. In Panel and Compact, the ring indicator is in
 the header unless the card's video area is full screen, where it appears over
 the video.
 
@@ -136,7 +135,7 @@ Start Live before using **Talk**. `talk_mode` chooses how the button works:
   it, releasing outside the button, or moving keyboard focus away turns the
   microphone off.
 
-While the microphone is on, Standard shows a green **MIC ON** button. HaredCasa
+While the microphone is on, Standard shows a green **MIC ON** button. Panel
 shows an amber **Microphone on** button; Compact highlights it in teal. Both
 show **Tap to turn off** or **Release to turn off**, depending on the selected
 mode. Turning it off detaches the track while

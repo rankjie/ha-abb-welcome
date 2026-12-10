@@ -210,12 +210,13 @@ export function pickLanguage(lang) {
 
 const FORM_STRINGS = {
   en: {
+    panelOption: "Panel",
     compactOption: "Compact",
     labels: { camera: "ABB camera", name: "Display name", skin: "Appearance", unlock_button: "Unlock button (override)", ring_sensor: "Ring sensor (override)", station_id: "Station ID (advanced override)", talk_mode: "Talk button", start_with_sound: "Sound on when Live starts" },
     helpers: {
       camera: "Choose the ABB Welcome camera for this entrance.",
       name: "Optional short title, for example Entrance. Empty uses the camera name.",
-      skin: "Standard (default) follows the dashboard theme. HaredCasa has dark keys and amber icons; Compact has a light control strip and edge-to-edge video.",
+      skin: "Standard (default) follows the dashboard theme. Panel has dark keys and amber icons; Compact has a light control strip and edge-to-edge video.",
       unlock_button: "Leave empty for safe automatic discovery. An override may control another button: check the target shown before confirming.",
       ring_sensor: "Leave empty to discover the ABB ring sensor. Override only when automatic discovery cannot identify it.",
       station_id: "Normally leave empty: read from the camera. Only enter the exact ABB station ID if its metadata is missing; this is not an entity ID.",
@@ -224,12 +225,13 @@ const FORM_STRINGS = {
     },
   },
   it: {
+    panelOption: "Pannello",
     compactOption: "Compatta",
     labels: { camera: "Camera ABB", name: "Nome visualizzato", skin: "Aspetto", unlock_button: "Pulsante apertura (override)", ring_sensor: "Sensore squillo (override)", station_id: "ID stazione (override avanzato)", talk_mode: "Pulsante Parla", start_with_sound: "Audio attivo all'avvio del Live" },
     helpers: {
       camera: "Seleziona la camera ABB Welcome di questo ingresso.",
       name: "Titolo breve facoltativo, ad esempio Ingresso. Se vuoto usa il nome della camera.",
-      skin: "Standard (predefinita) segue il tema della dashboard. HaredCasa ha tasti scuri e icone ambra; Compatta ha comandi su una fascia chiara e video a tutta larghezza.",
+      skin: "Standard (predefinita) segue il tema della dashboard. Pannello ha tasti scuri e icone ambra; Compatta ha comandi su una fascia chiara e video a tutta larghezza.",
       unlock_button: "Lascia vuoto per il rilevamento automatico sicuro. Un override può comandare un altro pulsante: verifica il destinatario prima di confermare.",
       ring_sensor: "Lascia vuoto per rilevare il sensore squillo ABB. Impostalo solo se il rilevamento automatico non riesce a identificarlo.",
       station_id: "Normalmente lascia vuoto: viene letto dalla camera. Inserisci l'ID ABB esatto solo se manca nei metadati; non è un ID entità.",
@@ -1322,7 +1324,7 @@ const INTERCOM_SKIN_CSS = `
   .panel-bell-icon { --panel-icon-size: 16px; }
 `;
 
-// HaredCasa, inspired by the HAREDCASA dashboard (upstream PR #42).
+// Panel adapts the buttons designed by @HAREDCASA (upstream PR #42).
 const PANEL_CSS = `
   ha-card.panel-card {
     --tile: #23232b; --ink: #eeedf3; --subtle: #c2c0ca;
@@ -1559,7 +1561,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
           name: "skin", default: "standard",
           selector: { select: { mode: "dropdown", options: [
             { value: "standard", label: "Standard" },
-            { value: "panel", label: "HaredCasa" },
+            { value: "panel", label: stringsFor().panelOption },
             { value: "compact", label: stringsFor().compactOption },
           ] } },
         },
