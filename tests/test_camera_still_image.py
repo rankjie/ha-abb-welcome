@@ -17,6 +17,70 @@ _ENTRY_ID = "entry-1"
 _STATION_ID = "100000001"
 
 
+class TestGatewayStreams(unittest.IsolatedAsyncioTestCase):
+    async def test_same_station_on_two_gateways_keeps_independent_streams(self):
+        camera = _load_submodule("camera")
+        self.enterContext(mock.patch.object(camera.Camera, "async_write_ha_state", create=True))
+        entries = [types.SimpleNamespace(entry_id=key) for key in ("first", "second")]
+        streams = {}
+        saved = {}
+
+        def response():
+            response = mock.MagicMock()
+            response.__aenter__.return_value = types.SimpleNamespace(
+                status=200, read=mock.AsyncMock(return_value=b"")
+            )
+            return response
+
+        def register(_url, *, params, timeout):
+            streams[params["name"]] = params["src"]
+            return response()
+
+        def persist(url, *, params, timeout):
+            saved[params["name"]] = params["src"]
+            return register(url, params=params, timeout=timeout)
+
+        def remove(_url, *, params, timeout):
+            # go2rtc returns the stream list with HTTP 200 for a missing src.
+            if "src" in params:
+                del streams[params["src"]]
+            return response()
+
+        session = types.SimpleNamespace(put=persist, patch=register, delete=remove)
+        hass = types.SimpleNamespace(
+            config_entries=types.SimpleNamespace(async_entries=lambda domain: entries),
+            data={
+                "go2rtc": types.SimpleNamespace(url="http://go2rtc/", session=session),
+                camera.DOMAIN: {},
+            },
+        )
+        cameras = []
+        for index, entry in reversed(list(enumerate(entries))):
+            hass.data[camera.DOMAIN][entry.entry_id] = {
+                "rtsp_proxy": types.SimpleNamespace(running=True, bind_port=18556 + index),
+                "lan_rtsp_host": "ha.invalid",
+            }
+            cam = camera.ABBWelcomeCamera(
+                hass=hass, entry_id=entry.entry_id, coordinator=mock.Mock(),
+                door=camera.Door("Entry", "sip:1@example.invalid", station_id=_STATION_ID),
+                gateway_uuid=f"gateway-{index}", camera_index=None, camera_count=1,
+                station_type="1", can_unlock=True, device_info={},
+            )
+            cam._rtsp = types.SimpleNamespace(url=f"rtsp://127.0.0.1:{2000 + index}/")
+            await cam._register_with_go2rtc()
+            cameras.append(cam)
+
+        second, first = cameras
+        self.assertEqual(len(streams), 2)
+        self.assertEqual(first._lan_rtsp_url(), f"rtsp://ha.invalid:18556/abb_{_STATION_ID}")
+        second_name = second._lan_rtsp_url().rsplit("/", 1)[1]
+        self.assertTrue(second_name.startswith(f"abb_{_STATION_ID}_"))
+        self.assertEqual(streams[second_name], "rtsp://127.0.0.1:2001/")
+        await second._unregister_from_go2rtc()
+        self.assertEqual(streams, {f"abb_{_STATION_ID}": "rtsp://127.0.0.1:2000/"})
+        self.assertEqual(saved, {}, "ephemeral RTSP ports must not be persisted")
+
+
 class TestCameraStillImage(unittest.IsolatedAsyncioTestCase):
     def _camera(
         self,

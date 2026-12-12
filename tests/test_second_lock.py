@@ -42,8 +42,10 @@ sip_client = _load("sip_client")
 def _topology():
     source = _PKG_DIR / "__init__.py"
     names = {
+        "_gateway_device_rows",
         "_parse_gateway_doors",
         "_parse_gateway_relays",
+        "_fetch_topology_from_gateway",
         "_doors_equal",
         "_async_refresh_doors_for_entry",
         "_fire_discovery_changed",

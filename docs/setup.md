@@ -82,6 +82,11 @@ through MyBuildings. Some M2240x Wi-Fi indoor stations on a 2-wire bus, with no
 IP gateway, list none: pairing then finishes with **Doors discovered (0)**.
 The integration cannot ask the panel for them, so it learns them from rings.
 
+An empty list is valid only when there are no outdoor station sections.
+If a section is present but its SIP address is missing or malformed, or two
+stations share a SIP user, setup reports a pairing error. Check the station
+list on the device before pairing again.
+
 1. Finish setup. The device gets an **Open door** placeholder button. Pressing
    it fails with a request to ring the doorbell first.
 2. Ring the doorbell at each outdoor station once. The ring is reported as

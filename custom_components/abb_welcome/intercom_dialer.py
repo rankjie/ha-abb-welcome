@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import hashlib
 import logging
 import re
 import secrets
@@ -26,16 +25,25 @@ import string
 import time
 import uuid
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
 
 from .redaction import get_redacting_logger, sdp_for_log
+from .sip_transaction import (
+    SipChallengeError,
+    dialog_request,
+    digest_authorization,
+    invite_followup_headers,
+    parse_sip_head,
+    read_sip_head,
+)
 
 _LOGGER = get_redacting_logger(__name__)
 
 USER_AGENT = "LinphoneAndroid/3.10.9"
 DEFAULT_REGISTER_EXPIRES = 600
+INVITE_TIMEOUT = 15.0
+INVITE_CLEANUP_TIMEOUT = 3.0
 _CAMERA_COUNT_RE = re.compile(r"(?:^|[\s;,])c:(\d+)(?:$|[\s;,])")
 _CUSTOM_CRYPTO_SUITE = "AES_CM_128_HMAC_SHA1_32"
 _CUSTOM_CRYPTO_KEY_ALPHABET = string.ascii_letters + string.digits
@@ -79,19 +87,6 @@ class SipFrame:
         return [v for k, v in self.headers if k.lower() == wanted]
 
 
-def _parse_headers(raw: bytes) -> tuple[str, list[tuple[str, str]]]:
-    text = raw.decode("utf-8", errors="replace")
-    lines = text.split("\r\n")
-    start = lines[0]
-    headers: list[tuple[str, str]] = []
-    for line in lines[1:]:
-        if ":" not in line:
-            continue
-        k, v = line.split(":", 1)
-        headers.append((k.strip(), v.strip()))
-    return start, headers
-
-
 def _header_from_lines(headers: list[str], name: str) -> str:
     wanted = name.lower()
     for line in headers:
@@ -104,54 +99,10 @@ def _header_from_lines(headers: list[str], name: str) -> str:
 
 
 async def _read_frame(reader: asyncio.StreamReader) -> SipFrame:
-    head = await reader.readuntil(b"\r\n\r\n")
-    start, headers = _parse_headers(head[:-4])
-    cl = re.search(rb"Content-Length:\s*(\d+)", head, re.IGNORECASE)
-    body = b""
-    if cl:
-        n = int(cl.group(1))
-        if n:
-            body = await reader.readexactly(n)
+    head = await read_sip_head(reader)
+    start, headers, length = parse_sip_head(head)
+    body = await reader.readexactly(length) if length else b""
     return SipFrame(start_line=start, headers=headers, body=body, raw=head + body)
-
-
-def _parse_challenge(value: str) -> dict[str, str]:
-    if value.lower().startswith("digest"):
-        value = value[len("digest"):].strip()
-    out: dict[str, str] = {}
-    for m in re.finditer(r'(\w+)\s*=\s*"?([^",]+)"?', value):
-        out[m.group(1)] = m.group(2)
-    return out
-
-
-def _digest(
-    username: str, password: str, method: str, uri: str, c: dict[str, str]
-) -> str:
-    realm = c["realm"]
-    nonce = c["nonce"]
-    qop = c.get("qop", "auth")
-    opaque = c.get("opaque", "")
-    ha1 = hashlib.md5(f"{username}:{realm}:{password}".encode()).hexdigest()
-    ha2 = hashlib.md5(f"{method}:{uri}".encode()).hexdigest()
-    nc = "00000001"
-    cnonce = uuid.uuid4().hex[:8]
-    response = hashlib.md5(
-        f"{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}".encode()
-    ).hexdigest()
-    parts = [
-        f'Digest username="{username}"',
-        f'realm="{realm}"',
-        f'nonce="{nonce}"',
-        f'uri="{uri}"',
-        f'response="{response}"',
-        "algorithm=MD5",
-        f'cnonce="{cnonce}"',
-        f"qop={qop}",
-        f"nc={nc}",
-    ]
-    if opaque:
-        parts.append(f'opaque="{opaque}"')
-    return ", ".join(parts)
 
 
 @dataclass
@@ -178,6 +129,34 @@ class MediaDescription:
     crypto_key_printable: bool = False
     crypto_has_session_params: bool = False
 
+    @property
+    def has_media_destination(self) -> bool:
+        # A hold address forbids sending even RTCP (RFC 3264 §8.4).
+        return (
+            self.connection_ip not in ("", "0.0.0.0")
+            and 1 <= self.port <= 65535
+            and self.direction != "inactive"
+            and (self.rtcp_mux or self.rtcp_port is not None or self.port < 65535)
+        )
+
+    @property
+    def pcma_payload_type(self) -> int | None:
+        """The bridge uses mono G.711 A-law. Static PT 8 can omit rtpmap."""
+        for pt in self.payload_types:
+            codec = self.rtpmap.get(pt, "").lower()
+            if (pt == 8 and not codec) or codec in ("pcma/8000", "pcma/8000/1"):
+                return pt
+        return None
+
+    @property
+    def answer_direction(self) -> str:
+        """Direction from our side of the remote offer."""
+        if self.direction == "sendonly":
+            return "recvonly"
+        if self.direction == "recvonly":
+            return "sendonly"
+        return self.direction or "sendrecv"
+
 
 @dataclass
 class ParsedSdp:
@@ -197,9 +176,17 @@ def parse_sdp(
     text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
     sdp = ParsedSdp()
     current: MediaDescription | None = None
+    session_direction = ""
     for line in text.splitlines():
-        if line.startswith("c=") and "IN IP4" in line:
-            ip = line.split("IN IP4", 1)[1].strip().split()[0]
+        if line.startswith("c="):
+            connection = line[2:].split()
+            # A media-level connection overrides the session even when our
+            # IPv4 sockets cannot use the advertised address family.
+            ip = (
+                connection[2]
+                if len(connection) == 3 and connection[:2] == ["IN", "IP4"]
+                else ""
+            )
             if current is None:
                 sdp.session_ip = ip
             else:
@@ -214,6 +201,7 @@ def parse_sdp(
                 proto=parts[2],
                 payload_types=[int(p) for p in parts[3:] if p.isdigit()],
                 connection_ip=sdp.session_ip,
+                direction=session_direction,
             )
             sdp.medias.append(current)
         elif current is not None and line.startswith("a=rtpmap:"):
@@ -292,10 +280,13 @@ def parse_sdp(
             if current.proto.upper() in ("RTP/AVP", "RTP/AVPF"):
                 current.abb_encrypt = True
                 current.abb_encrypt_key = decoded_key
-        elif current is not None and line.startswith("a=") and line[2:].rstrip() in (
+        elif line.startswith("a=") and line[2:].rstrip() in (
             "sendrecv", "sendonly", "recvonly", "inactive"
         ):
-            current.direction = line[2:].rstrip()
+            if current is None:
+                session_direction = line[2:].rstrip()
+            else:
+                current.direction = line[2:].rstrip()
     return sdp
 
 
@@ -408,6 +399,10 @@ class CallState:
     video_local_port: int
     answer: ParsedSdp
     local_send_keys: MediaEncryptionKeys | None = field(default=None, repr=False)
+    record_routes: tuple[str, ...] = field(default=(), repr=False)
+
+    def dialog_request(self) -> tuple[str, list[str]]:
+        return dialog_request(self.remote_contact or self.request_uri, self.record_routes)
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -444,14 +439,8 @@ def _build_offer_sdp(
             f"c=IN IP4 {media_ip}",
             "b=AS:380",
             "t=0 0",
-            f"m=audio {audio_port} RTP/AVPF 96 9 8 0 18 101",
-            "a=rtpmap:96 opus/48000/2",
-            "a=fmtp:96 useinbandfec=1",
-            "a=rtpmap:9 G722/8000",
+            f"m=audio {audio_port} RTP/AVPF 8 101",
             "a=rtpmap:8 PCMA/8000",
-            "a=rtpmap:0 PCMU/8000",
-            "a=rtpmap:18 G729/8000",
-            "a=fmtp:18 annexb=yes",
             "a=rtpmap:101 telephone-event/8000",
             "a=fmtp:101 0-16",
             "a=rtcp-fb:* trr-int 1000",
@@ -512,7 +501,7 @@ class IntercomDialer:
         self._pending_camera_count_target: CallTarget | None = None
         self._registered = False
         self._reader_task: asyncio.Task | None = None
-        self._inbound_queue: asyncio.Queue[SipFrame] = asyncio.Queue()
+        self._inbound_queue: asyncio.Queue[SipFrame | None] = asyncio.Queue()
         self._call_end_waiters: dict[str, list[asyncio.Future[str]]] = {}
         self._ended_call_reasons: dict[str, str] = {}
         self._dial_holdoff = 0.0
@@ -590,26 +579,21 @@ class IntercomDialer:
         if writer is not None:
             try:
                 writer.close()
-                await writer.wait_closed()
-            except Exception:  # noqa: BLE001
-                pass
+                async with asyncio.timeout(2):
+                    await writer.wait_closed()
+            except OSError as err:
+                _LOGGER.debug("SIP socket close failed: %s", err)
         if reader_task is not None:
             try:
                 await reader_task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except asyncio.CancelledError:
                 pass
 
-    async def ensure_connected(self) -> None:
-        async with self._lock:
-            if self._connection_is_usable_locked():
-                return
-            await self._reset_connection_locked()
-            await self._connect_locked()
-
     async def _connect_locked(self) -> None:
-        reader, writer = await asyncio.open_connection(
-            self.host, self.port, ssl=_ssl_context()
-        )
+        async with asyncio.timeout(10):
+            reader, writer = await asyncio.open_connection(
+                self.host, self.port, ssl=_ssl_context()
+            )
         self._reader = reader
         self._writer = writer
         sock = writer.get_extra_info("socket")
@@ -630,8 +614,10 @@ class IntercomDialer:
         )
         try:
             await self._register(DEFAULT_REGISTER_EXPIRES)
+            if self._reader_task.done():
+                raise ConnectionError("SIP connection closed during registration")
             self._registered = True
-        except Exception:
+        except BaseException:
             await self._reset_connection_locked()
             raise
 
@@ -702,10 +688,11 @@ class IntercomDialer:
         )
 
     async def _reader_loop(self) -> None:
-        assert self._reader is not None
+        reader = self._reader
+        assert reader is not None
         try:
             while True:
-                frame = await _read_frame(self._reader)
+                frame = await _read_frame(reader)
                 if not frame.is_response:
                     if frame.method in ("OPTIONS", "NOTIFY", "MESSAGE"):
                         if frame.method == "MESSAGE":
@@ -753,11 +740,19 @@ class IntercomDialer:
                             cseq,
                             frame.header("Call-ID"),
                         )
-                await self._inbound_queue.put(frame)
+                    self._inbound_queue.put_nowait(frame)
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
             return
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("dialer reader exited: %s", err)
+        finally:
+            if self._reader is reader:
+                # EOF can arrive without a BYE, including while a request is
+                # waiting for a reply. Release both the media and the waiter.
+                self._registered = False
+                if self._call is not None:
+                    self._finish_call(self._call.call_id, "connection_lost")
+                self._inbound_queue.put_nowait(None)
 
     def _handle_camera_count_message(self, frame: SipFrame, body: str) -> None:
         match = _CAMERA_COUNT_RE.search(body.strip())
@@ -786,18 +781,25 @@ class IntercomDialer:
             _LOGGER.debug("[abb] dialer: camera count callback failed: %s", err)
 
     async def _await_response(
-        self, predicate: Callable[[SipFrame], bool], timeout: float
+        self, call_id: str, cseq: int, method: str, *, timeout: float,
+        on_provisional: Callable[[], None] | None = None,
     ) -> SipFrame:
-        deadline = asyncio.get_running_loop().time() + timeout
-        while True:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                raise asyncio.TimeoutError("dialer SIP response timeout")
-            frame = await asyncio.wait_for(
-                self._inbound_queue.get(), timeout=remaining
-            )
-            if predicate(frame):
-                return frame
+        """One deadline for the transaction, including all provisional replies."""
+        async with asyncio.timeout(timeout):
+            while True:
+                frame = await self._inbound_queue.get()
+                if frame is None:
+                    raise ConnectionError("SIP connection closed while awaiting response")
+                if (
+                    not frame.is_response
+                    or frame.header("Call-ID") != call_id
+                    or frame.header("CSeq").split() != [str(cseq), method]
+                ):
+                    continue
+                if (frame.status_code or 0) >= 200:
+                    return frame
+                if on_provisional is not None:
+                    on_provisional()
 
     async def _send_request(
         self, method: str, uri: str, headers: list[str], body: str = ""
@@ -877,66 +879,56 @@ class IntercomDialer:
             f"User-Agent: {USER_AGENT}",
         ]
         await self._send_request("REGISTER", reg_uri, headers)
-        frame = await self._await_response(
-            lambda f: f.is_response and f.header("CSeq").endswith("REGISTER"),
-            timeout=10.0,
-        )
-        if frame.status_code == 401:
-            challenge = _parse_challenge(frame.header("WWW-Authenticate"))
+        frame = await self._await_response(call_id, cseq, "REGISTER", timeout=10.0)
+        if frame.status_code in (401, 407):
+            auth = digest_authorization(
+                self.username, self.password, "REGISTER", reg_uri, frame.status_code, frame.headers
+            )
             self._cseq += 1
             cseq = self._cseq
-            auth = _digest(self.username, self.password, "REGISTER", reg_uri, challenge)
             new_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
             headers[0] = f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={new_branch};rport"
             headers[5] = f"CSeq: {cseq} REGISTER"
-            headers.append(f"Authorization: {auth}")
+            headers.append(auth)
             await self._send_request("REGISTER", reg_uri, headers)
-            frame = await self._await_response(
-                lambda f: f.is_response and f.header("CSeq").endswith("REGISTER"),
-                timeout=10.0,
-            )
+            frame = await self._await_response(call_id, cseq, "REGISTER", timeout=10.0)
         if frame.status_code != 200:
             raise RuntimeError(f"REGISTER failed: {frame.start_line}")
         self._cseq += 1
 
     async def dial(self, door: Door, *, audio_port: int, video_port: int) -> CallState:
-        remaining = self._dial_not_before - time.monotonic()
-        if remaining > 0:
-            raise GatewayBusyError(
-                f"gateway just ended or refused a call; retry in {remaining:.0f}s"
-            )
-        for attempt in range(2):
-            try:
-                await self.ensure_connected()
-                async with self._lock:
-                    # The intercom is exclusive — we can't have two simultaneous
-                    # calls to the gateway.  If a previous call is still active
-                    # (e.g. another camera entity hasn't finished its grace-
-                    # period teardown), bump it before opening the new one.  The
-                    # old session's ``close()`` will see a stale call_id and
-                    # become a no-op for the SIP layer.
+        async with self._lock:
+            # A queued viewer must see the previous viewer's refusal. Keep
+            # the lock through reconnect so we only reset our own connection.
+            remaining = self._dial_not_before - time.monotonic()
+            if remaining > 0:
+                raise GatewayBusyError(
+                    f"gateway just ended or refused a call; retry in {remaining:.0f}s"
+                )
+            for attempt in range(2):
+                try:
+                    if not self._connection_is_usable_locked():
+                        await self._reset_connection_locked()
+                        await self._connect_locked()
+                    # The previous viewer may still be in its grace period.
+                    # Its later close is scoped to the old call ID.
                     if self._call is not None:
                         _LOGGER.info(
                             "[abb] dialer: replacing active call %s with new dial to %s",
                             self._call.call_id, door.name,
                         )
-                        try:
-                            await self._hangup_locked()
-                        except ConnectionError:
-                            raise
-                        except Exception as err:  # noqa: BLE001
-                            _LOGGER.debug("[abb] dialer replace-hangup failed: %s", err)
+                        await self._hangup_locked()
                     return await self._dial_locked(door, audio_port, video_port)
-            except ConnectionError as err:
-                async with self._lock:
+                except ConnectionError as err:
                     await self._reset_connection_locked()
-                if attempt == 0:
+                    if attempt:
+                        raise
                     _LOGGER.info(
                         "[abb] dialer: SIP connection lost while dialing %s; reconnecting once (%s)",
                         door.name, err,
                     )
-                    continue
-                raise
+                finally:
+                    self._pending_camera_count_target = None
         raise RuntimeError("unreachable dial retry state")
 
     async def _dial_locked(
@@ -977,67 +969,49 @@ class IntercomDialer:
             "Supported: replaces, outbound",
             "Content-Type: application/sdp",
         ]
-        await self._send_request("INVITE", request_uri, headers, sdp)
+        provisional = False
 
-        frame = await self._await_response(
-            lambda f: f.is_response and f.header("CSeq").endswith("INVITE") and f.header("Call-ID") == call_id,
-            timeout=15.0,
-        )
+        def received_provisional() -> None:
+            nonlocal provisional
+            provisional = True
 
-        if frame.status_code in (401, 407):
-            self._cseq += 1
+        for attempt in range(2):
+            provisional = False
             invite_cseq = self._cseq
-            challenge_hdr = "Proxy-Authenticate" if frame.status_code == 407 else "WWW-Authenticate"
-            auth_hdr = "Proxy-Authorization" if frame.status_code == 407 else "Authorization"
-            challenge = _parse_challenge(frame.header(challenge_hdr))
-            auth = _digest(self.username, self.password, "INVITE", request_uri, challenge)
-            new_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
-            headers = [h for h in headers if not h.startswith("Authorization:") and not h.startswith("Proxy-Authorization:")]
-            headers[0] = f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={new_branch};rport"
-            headers[5] = f"CSeq: {invite_cseq} INVITE"
-            headers.append(f"{auth_hdr}: {auth}")
-            invite_branch = new_branch
+            self._cseq += 1
             await self._send_request("INVITE", request_uri, headers, sdp)
-            frame = await self._await_response(
-                lambda f: f.is_response and f.header("CSeq").endswith("INVITE") and f.header("Call-ID") == call_id,
-                timeout=15.0,
-            )
+            try:
+                frame = await self._await_response(
+                    call_id, invite_cseq, "INVITE", timeout=INVITE_TIMEOUT,
+                    on_provisional=received_provisional,
+                )
+            except (TimeoutError, asyncio.CancelledError):
+                # RFC 3261 §9: only cancel after a provisional response.
+                if provisional:
+                    await self._cancel_invite(request_uri, headers, call_id, invite_cseq)
+                self._hold_off_dialing()
+                raise
 
-        while frame.is_response and 100 <= (frame.status_code or 0) < 200:
-            frame = await self._await_response(
-                lambda f: f.is_response and f.header("CSeq").endswith("INVITE") and f.header("Call-ID") == call_id,
-                timeout=15.0,
-            )
+            remote_tag, remote_contact = await self._ack_invite(request_uri, headers, frame)
+            if frame.status_code < 300:
+                break
+            if attempt or frame.status_code not in (401, 407):
+                self._hold_off_dialing()
+                raise RuntimeError(f"INVITE rejected: {frame.start_line}")
 
-        if frame.status_code != 200:
-            self._pending_camera_count_target = None
+            auth = digest_authorization(
+                self.username, self.password, "INVITE", request_uri, frame.status_code, frame.headers
+            )
+            new_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
+            headers[0] = f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={new_branch};rport"
+            headers[5] = f"CSeq: {self._cseq} INVITE"
+            headers.append(auth)
+
+        # A single TCP read can contain the final answer followed by a BYE
+        # or EOF. The reader may already have processed both before we resume.
+        if not self._registered or call_id in self._ended_call_reasons:
             self._hold_off_dialing()
-            raise RuntimeError(f"INVITE rejected: {frame.start_line}")
-
-        remote_to = frame.header("To")
-        m = re.search(r"tag=([^;>]+)", remote_to)
-        remote_tag = m.group(1) if m else ""
-        remote_contact_raw = frame.header("Contact")
-        cm = re.search(r"<([^>]+)>", remote_contact_raw)
-        remote_contact = cm.group(1) if cm else remote_contact_raw
-
-        ack_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
-        ack_headers = [
-            f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={ack_branch};rport",
-            "Max-Forwards: 70",
-            f"From: {from_header};tag={local_tag}",
-            f"To: {remote_to}",
-            f"Call-ID: {call_id}",
-            f"CSeq: {invite_cseq} ACK",
-            f"Contact: {local_contact}",
-            f"User-Agent: {USER_AGENT}",
-        ]
-        # ACK for a 2xx INVITE response is a separate in-dialog request
-        # and must be sent to the remote Contact. The gateway starts video
-        # even when ACK is routed via the original URI, but it only opens
-        # the audio leg after the Contact-targeted ACK.
-        await self._send_request("ACK", remote_contact or request_uri, ack_headers)
-
+            raise GatewayBusyError("gateway ended the call during setup")
         _LOGGER.debug("[abb] outbound SDP answer: %s", sdp_for_log(frame.body))
         try:
             answer = parse_sdp(
@@ -1100,52 +1074,78 @@ class IntercomDialer:
                 video_local_port=video_port,
                 answer=answer,
                 local_send_keys=local_send_keys,
+                record_routes=tuple(frame.all_headers("Record-Route")),
             )
-            self._pending_camera_count_target = None
-            self._cseq += 1
             self._dial_holdoff = 0.0
             return self._call
         except Exception as err:
-            self._pending_camera_count_target = None
             _LOGGER.error("post-2xx setup failed (%s); sending best-effort BYE", err)
-            await self._best_effort_bye(
-                request_uri, remote_contact, call_id, local_tag,
-                remote_tag, from_header, local_contact,
-            )
+            await self._best_effort_bye(remote_contact or request_uri, headers, frame)
             raise
 
+    async def _ack_invite(
+        self, uri: str, invite: list[str], response: SipFrame
+    ) -> tuple[str, str]:
+        to = response.header("To")
+        headers = invite_followup_headers(
+            invite, "ACK", response_to=to, accepted=response.status_code < 300
+        )
+        if response.status_code >= 300:
+            await self._send_request("ACK", uri, headers)
+            return "", ""
+
+        # A 2xx ACK is a new transaction. The gateway opens the audio leg
+        # only when that ACK targets the remote Contact.
+        contact = response.header("Contact")
+        match = re.search(r"<([^>]+)>", contact)
+        contact = match.group(1) if match else contact
+        tag = re.search(r"tag=([^;>]+)", to)
+        target, routes = dialog_request(contact or uri, response.all_headers("Record-Route"))
+        await self._send_request("ACK", target, headers + routes)
+        return tag.group(1) if tag else "", contact
+
+    async def _cancel_invite(
+        self, uri: str, invite: list[str], call_id: str, cseq: int
+    ) -> None:
+        try:
+            async with asyncio.timeout(INVITE_CLEANUP_TIMEOUT):
+                await self._send_request("CANCEL", uri, invite_followup_headers(invite, "CANCEL"))
+                # The 200 for CANCEL only acknowledges the cancellation request.
+                # A concurrent answer still creates a dialog we must hang up.
+                final = await self._await_response(
+                    call_id, cseq, "INVITE", timeout=INVITE_CLEANUP_TIMEOUT
+                )
+                _, contact = await self._ack_invite(uri, invite, final)
+                if final.status_code < 300:
+                    await self._best_effort_bye(contact or uri, invite, final)
+        except OSError as err:
+            _LOGGER.warning("[abb] dialer: INVITE cancellation failed: %s", err)
+
     async def _best_effort_bye(
-        self, request_uri: str, remote_contact: str, call_id: str,
-        local_tag: str, remote_tag: str, from_header: str, local_contact: str,
+        self, target: str, invite: list[str], response: SipFrame
     ) -> None:
         if self._writer is None:
             return
-        bye_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
-        target = remote_contact or request_uri
-        to_value = (
-            f"<{request_uri}>;tag={remote_tag}" if remote_tag else f"<{request_uri}>"
-        )
-        headers = [
-            f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={bye_branch};rport",
-            "Max-Forwards: 70",
-            f"From: {from_header};tag={local_tag}",
-            f"To: {to_value}",
-            f"Call-ID: {call_id}",
-            f"CSeq: {self._cseq} BYE",
-            f"Contact: {local_contact}",
-            f"User-Agent: {USER_AGENT}",
-        ]
+        branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
+        call_id = response.header("Call-ID")
+        target, routes = dialog_request(target, response.all_headers("Record-Route"))
+        cseq = self._cseq
         self._cseq += 1
+        headers = [
+            f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};branch={branch};rport",
+            "Max-Forwards: 70",
+            f"From: {_header_from_lines(invite, 'From')}",
+            f"To: {response.header('To')}",
+            f"Call-ID: {call_id}",
+            f"CSeq: {cseq} BYE",
+            f"Contact: {_header_from_lines(invite, 'Contact')}",
+            f"User-Agent: {USER_AGENT}",
+            *routes,
+        ]
         try:
             await self._send_request("BYE", target, headers)
-            await asyncio.wait_for(
-                self._await_response(
-                    lambda f: f.is_response and f.header("CSeq").endswith("BYE") and f.header("Call-ID") == call_id,
-                    timeout=3.0,
-                ),
-                timeout=3.0,
-            )
-        except Exception as err:  # noqa: BLE001
+            await self._await_response(call_id, cseq, "BYE", timeout=INVITE_CLEANUP_TIMEOUT)
+        except OSError as err:
             _LOGGER.debug("best-effort BYE failed: %s", err)
 
     async def hangup(self, *, call_id: str | None = None) -> None:
@@ -1174,7 +1174,7 @@ class IntercomDialer:
             return
         call = self._call
         bye_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
-        target = call.remote_contact or call.request_uri
+        target, routes = call.dialog_request()
         to_value = (
             f"<{call.request_uri}>;tag={call.remote_tag}"
             if call.remote_tag
@@ -1187,31 +1187,28 @@ class IntercomDialer:
             f"To: {to_value}",
             f"Call-ID: {call.call_id}",
             f"CSeq: {self._cseq} BYE",
+            *routes,
             f"Contact: <sip:{self.username}@{self._local_ip}:{self._local_port};transport=tls>",
             f"User-Agent: {USER_AGENT}",
         ]
-        await self._send_request("BYE", target, headers)
+        cseq = self._cseq
         self._cseq += 1
         try:
-            await self._await_response(
-                lambda f: f.is_response and f.header("CSeq").endswith("BYE") and f.header("Call-ID") == call.call_id,
-                timeout=5.0,
-            )
-        except asyncio.TimeoutError:
-            pass
-        self._finish_call(call.call_id, "local_bye")
+            await self._send_request("BYE", target, headers)
+            await self._await_response(call.call_id, cseq, "BYE", timeout=5.0)
+        except TimeoutError:
+            _LOGGER.debug("[abb] dialer: no BYE response within 5s")
+        finally:
+            if self._call is call:
+                self._finish_call(call.call_id, "local_bye")
 
     async def send_active_message(
-        self, body: str, *, timeout: float = 5.0
-    ) -> SipFrame | None:
-        """Send a SIP MESSAGE inside the active surveillance dialog."""
+        self, body: str, *, call_id: str, timeout: float = 5.0
+    ) -> SipFrame:
+        """Send a camera command only within the surveillance dialog that requested it."""
         async with self._lock:
-            if self._call is None:
-                _LOGGER.warning(
-                    "[abb] dialer: cannot send SIP MESSAGE body=%r, no active call",
-                    body,
-                )
-                raise RuntimeError("cannot send SIP MESSAGE without active call")
+            if self._call is None or self._call.call_id != call_id:
+                raise GatewayBusyError("camera selection lost its surveillance call")
             if self._writer is None or self._writer.is_closing():
                 _LOGGER.warning(
                     "[abb] dialer: cannot send SIP MESSAGE body=%r, SIP writer closed",
@@ -1220,7 +1217,7 @@ class IntercomDialer:
                 raise ConnectionError("SIP connection is closed")
 
             call = self._call
-            target = call.remote_contact or call.request_uri
+            target, routes = call.dialog_request()
             branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
             cseq = self._cseq
             to_value = (
@@ -1235,91 +1232,35 @@ class IntercomDialer:
                 f"To: {to_value}",
                 f"Call-ID: {call.call_id}",
                 f"CSeq: {cseq} MESSAGE",
+                *routes,
                 f"Contact: <sip:{self.username}@{self._local_ip}:{self._local_port};transport=tls>",
                 f"User-Agent: {USER_AGENT}",
                 "Content-Type: text/plain",
             ]
 
-            def _matches_message_response(expected_cseq: int):
-                def _predicate(frame: SipFrame) -> bool:
-                    cseq_header = frame.header("CSeq")
-                    cseq_number = cseq_header.split(" ", 1)[0]
-                    return (
-                        frame.is_response
-                        and cseq_header.upper().endswith(" MESSAGE")
-                        and cseq_number == str(expected_cseq)
-                        and frame.header("Call-ID") == call.call_id
-                    )
-
-                return _predicate
-
-            async def _wait_message_response(expected_cseq: int) -> SipFrame | None:
-                try:
-                    response = await self._await_response(
-                        _matches_message_response(expected_cseq), timeout=timeout
-                    )
-                except asyncio.TimeoutError:
-                    _LOGGER.warning(
-                        "[abb] dialer: no SIP MESSAGE response within %.1fs "
-                        "call_id=%s cseq=%d body=%r",
-                        timeout, call.call_id, expected_cseq, body,
-                    )
-                    return None
-
-                while response.is_response and 100 <= (response.status_code or 0) < 200:
-                    response = await self._await_response(
-                        _matches_message_response(expected_cseq), timeout=timeout
-                    )
-                return response
-
             await self._send_request("MESSAGE", target, headers, body)
             self._cseq += 1
-            frame = await _wait_message_response(cseq)
-            if frame is None:
-                return None
+            frame = await self._await_response(call_id, cseq, "MESSAGE", timeout=timeout)
 
             if frame.status_code in (401, 407):
-                challenge_hdr = (
-                    "Proxy-Authenticate"
-                    if frame.status_code == 407
-                    else "WWW-Authenticate"
+                auth = digest_authorization(
+                    self.username, self.password, "MESSAGE", target, frame.status_code, frame.headers
                 )
-                auth_hdr = (
-                    "Proxy-Authorization"
-                    if frame.status_code == 407
-                    else "Authorization"
-                )
-                challenge = _parse_challenge(frame.header(challenge_hdr))
-                if not challenge:
-                    raise RuntimeError(
-                        f"MESSAGE auth challenge missing: {frame.start_line}"
-                    )
                 cseq = self._cseq
                 new_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
-                auth = _digest(
-                    self.username, self.password, "MESSAGE", target, challenge
-                )
-                headers = [
-                    h for h in headers
-                    if not h.startswith("Authorization:")
-                    and not h.startswith("Proxy-Authorization:")
-                ]
                 headers[0] = (
                     f"Via: SIP/2.0/TLS {self._local_ip}:{self._local_port};"
                     f"branch={new_branch};rport"
                 )
                 headers[5] = f"CSeq: {cseq} MESSAGE"
-                headers.append(f"{auth_hdr}: {auth}")
+                headers.append(auth)
                 _LOGGER.info(
-                    "[abb] dialer: retrying SIP MESSAGE with %s after %s "
-                    "call_id=%s cseq=%d body=%r",
-                    auth_hdr, frame.start_line, call.call_id, cseq, body,
+                    "[abb] dialer: retrying SIP MESSAGE after status=%d cseq=%d",
+                    frame.status_code, cseq,
                 )
                 await self._send_request("MESSAGE", target, headers, body)
                 self._cseq += 1
-                frame = await _wait_message_response(cseq)
-                if frame is None:
-                    return None
+                frame = await self._await_response(call_id, cseq, "MESSAGE", timeout=timeout)
 
             _LOGGER.info(
                 "[abb] dialer: SIP MESSAGE response %s call_id=%s cseq=%s body=%r",
@@ -1349,7 +1290,7 @@ class IntercomDialer:
                 return None
 
             call = self._call
-            target = call.remote_contact or call.request_uri
+            target, routes = call.dialog_request()
             to_value = (
                 f"<{call.request_uri}>;tag={call.remote_tag}"
                 if call.remote_tag
@@ -1365,6 +1306,7 @@ class IntercomDialer:
                     f"To: {to_value}",
                     f"Call-ID: {call.call_id}",
                     f"CSeq: {cseq} INFO",
+                    *routes,
                     f"Contact: <sip:{self.username}@{self._local_ip}:{self._local_port};transport=tls>",
                     f"User-Agent: {USER_AGENT}",
                     "Content-Type: application/dtmf-relay",
@@ -1373,38 +1315,22 @@ class IntercomDialer:
                 await self._send_request("INFO", target, headers, body)
                 self._cseq += 1
                 try:
-                    while True:
-                        frame = await self._await_response(
-                            lambda f: f.is_response
-                            and f.header("Call-ID") == call.call_id
-                            and f.header("CSeq").split() == [str(cseq), "INFO"],
-                            timeout=timeout,
-                        )
-                        if (frame.status_code or 0) >= 200:
-                            return frame
+                    return await self._await_response(
+                        call.call_id, cseq, "INFO", timeout=timeout
+                    )
                 except asyncio.TimeoutError:
                     return None
 
             try:
                 frame = await _transaction()
                 if frame is not None and frame.status_code in (401, 407):
-                    proxy = frame.status_code == 407
-                    challenge = _parse_challenge(
-                        frame.header(
-                            "Proxy-Authenticate" if proxy else "WWW-Authenticate"
-                        )
+                    auth = digest_authorization(
+                        self.username, self.password, "INFO", target, frame.status_code, frame.headers
                     )
-                    if not challenge:
-                        _LOGGER.error(
-                            "[abb] dialer: unlock INFO auth challenge missing: %s",
-                            frame.start_line,
-                        )
-                        return False
-                    auth = _digest(
-                        self.username, self.password, "INFO", target, challenge
-                    )
-                    auth_header = "Proxy-Authorization" if proxy else "Authorization"
-                    frame = await _transaction(f"{auth_header}: {auth}")
+                    frame = await _transaction(auth)
+            except SipChallengeError as err:
+                _LOGGER.error("[abb] dialer: unlock INFO authentication failed: %s", err)
+                return False
             except OSError as err:
                 _LOGGER.error("[abb] dialer: unlock INFO network error: %s", err)
                 return False
@@ -1468,45 +1394,19 @@ class IntercomDialer:
                     *([authorization] if authorization else []),
                 ]
 
-            async def _final_response(cseq: int) -> SipFrame:
-                while True:
-                    frame = await self._await_response(
-                        lambda f: f.is_response
-                        and f.header("Call-ID") == call_id
-                        and f.header("CSeq").split() == [str(cseq), "MESSAGE"],
-                        timeout=timeout,
-                    )
-                    if (frame.status_code or 0) >= 200:
-                        return frame
-
             try:
                 await self._send_request("MESSAGE", target_uri, _headers(1), body)
-                frame = await _final_response(1)
+                frame = await self._await_response(call_id, 1, "MESSAGE", timeout=timeout)
                 if frame.status_code in (401, 407):
-                    proxy = frame.status_code == 407
-                    challenge = _parse_challenge(
-                        frame.header(
-                            "Proxy-Authenticate" if proxy else "WWW-Authenticate"
-                        )
+                    auth = digest_authorization(
+                        self.username, self.password, "MESSAGE", target_uri,
+                        frame.status_code, frame.headers,
                     )
-                    if not challenge:
-                        _LOGGER.error(
-                            "[abb] dialer: unlock MESSAGE auth challenge "
-                            "missing: %s",
-                            frame.start_line,
-                        )
-                        return False
-                    auth = _digest(
-                        self.username, self.password, "MESSAGE", target_uri, challenge
-                    )
-                    auth_header = "Proxy-Authorization" if proxy else "Authorization"
-                    await self._send_request(
-                        "MESSAGE",
-                        target_uri,
-                        _headers(2, f"{auth_header}: {auth}"),
-                        body,
-                    )
-                    frame = await _final_response(2)
+                    await self._send_request("MESSAGE", target_uri, _headers(2, auth), body)
+                    frame = await self._await_response(call_id, 2, "MESSAGE", timeout=timeout)
+            except SipChallengeError as err:
+                _LOGGER.error("[abb] dialer: unlock MESSAGE authentication failed: %s", err)
+                return False
             except asyncio.TimeoutError:
                 _LOGGER.warning(
                     "[abb] dialer: no unlock MESSAGE response within %.1fs "

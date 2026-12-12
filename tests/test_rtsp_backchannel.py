@@ -173,6 +173,7 @@ class _FakeStreamSession:
     def __init__(self) -> None:
         self.active = True
         self.previewing = False
+        self.can_answer_with_audio = False
         self.talkback_ready = True
         self.talkback_talking = False
         self.fed: list[bytes] = []

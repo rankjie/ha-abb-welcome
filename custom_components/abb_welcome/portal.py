@@ -891,15 +891,20 @@ def parse_acl_update(
         and _paired_permission(config, app_sip_username, "opendoor") != "yes"
     )
     doors: list[dict[str, Any]] = []
+    station_ids: set[str] = set()
     for sec in config.sections():
         if not sec.startswith("outdoorstation_"):
             continue
-        address = config.get(sec, "address", fallback="")
-        if not address:
-            continue
-        station_id = (
-            address.split(":", 1)[-1].split("@", 1)[0] if ":" in address else ""
-        )
+        # Only the absence of outdoor station sections enables ring learning.
+        # An incomplete section must not change the panel's pairing mode.
+        address = config.get(sec, "address", fallback="").strip()
+        match = re.fullmatch(r"sips?:([^@;<>\s]+)@[^@;<>\s]+(?:;[^<>\s]+)?", address, re.I)
+        if not match:
+            raise PortalError("Invalid outdoor station address in ACL update")
+        station_id = match.group(1)
+        if station_id in station_ids:
+            raise PortalError("Duplicate outdoor station ID in ACL update")
+        station_ids.add(station_id)
         station_type = config.get(sec, "type", fallback="").strip()
         door: dict[str, Any] = {
             "name": repair_utf8_mojibake(config.get(sec, "name", fallback=sec)),

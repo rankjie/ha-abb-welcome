@@ -133,7 +133,10 @@ def test_a_ring_window_is_borrowed_and_its_end_reported_once(modules) -> None:
     async def scenario() -> None:
         state, live = modules
         hass, connection = _Hass(), _Connection()
-        state.arm(hass, "entry", reason=state.ARM_REASON_RING, duration=60, station_id="door")
+        state.arm(
+            hass, "entry", reason=state.ARM_REASON_RING, duration=60,
+            station_id="door", ring_call_id="ring",
+        )
         _subscribe(live, hass, connection, 1)
         armed = state.get_state(hass, "entry")
         assert armed.reason == state.ARM_REASON_RING
@@ -141,9 +144,14 @@ def test_a_ring_window_is_borrowed_and_its_end_reported_once(modules) -> None:
         assert state.is_armed(hass, "entry"), "leaving does not end the ring"
 
         _subscribe(live, hass, connection, 2)
-        state.disarm(hass, "entry")
-        state.disarm(hass, "entry")
+        state.end_ring(hass, "entry", "ring", "answered")
+        state.end_ring(hass, "entry", "older-ring", "remote_bye")
+        assert connection.events == []
+        state.end_ring(hass, "entry", "ring", "remote_bye")
+        state.end_ring(hass, "entry", "ring", "remote_bye")
         assert connection.events == [(2, {"ended": True})]
+        _subscribe(live, hass, connection, 3, station="back")
+        assert state.is_stream_allowed(hass, "entry", "back")
 
     asyncio.run(scenario())
 

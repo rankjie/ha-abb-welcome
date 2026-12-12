@@ -140,6 +140,11 @@ and the 30-second confirmation timeout return focus to the original Unlock
 control only when the user has not already moved focus elsewhere. A successful
 busy operation does not take focus away from the user's current control.
 
+When answering a ring, use **Unlock** on the calling station's card. HA can
+[open its primary lock](unlocking.md#unlock-strategy) without placing another
+call. A different station may require a new call, which the gateway can
+refuse while busy.
+
 Do not retry after an uncertain result: an interrupted service response may
 still have operated the door. Verify the physical result before taking another
 action.

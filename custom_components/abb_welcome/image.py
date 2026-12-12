@@ -62,12 +62,9 @@ def _parse_event_timestamp(value: str | int | float | None) -> datetime | None:
 
 
 class ABBWelcomeScreenshotImage(ImageEntity):
-    """Last screenshot pushed by the gateway when someone rang the bell.
+    """Last gateway screenshot from a ring or live view.
 
-    The gateway only generates screenshots in response to ring events — this
-    entity does not poll for new images on its own.  The
-    ``image_last_updated`` timestamp is taken from the originating event so
-    the user can see exactly when the frame was captured.
+    Use the original capture time even after the event leaves the history page.
     """
 
     _attr_has_entity_name = True
@@ -98,23 +95,19 @@ class ABBWelcomeScreenshotImage(ImageEntity):
 
     def _sync_from_coordinator(self) -> None:
         data = self._coordinator.data
-        if not data or not data.latest_screenshot:
+        event = data.latest_screenshot_event if data else None
+        if not event or not event.image_data:
             return
-        if data.latest_screenshot_event_id == self._last_event_id:
+        if event.event_id == self._last_event_id:
             return
-        self._image = data.latest_screenshot
-        self._last_event_id = data.latest_screenshot_event_id
+        self._image = event.image_data
+        self._last_event_id = event.event_id
         # The signed image URL is the browser cache key, so rotate it with the
         # bytes instead of waiting for Home Assistant's periodic token update.
         self.async_update_token()
 
-        raw_ts = ""
-        ts: datetime | None = None
-        for evt in data.events:
-            if evt.event_id == self._last_event_id:
-                raw_ts = evt.timestamp
-                ts = _parse_event_timestamp(evt.timestamp)
-                break
+        raw_ts = event.timestamp
+        ts = _parse_event_timestamp(raw_ts)
 
         if ts is not None:
             self._attr_image_last_updated = ts

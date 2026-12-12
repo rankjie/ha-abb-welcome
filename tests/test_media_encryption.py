@@ -90,6 +90,8 @@ def test_app_managed_offer_advertises_fresh_hidden_local_keys() -> None:
     offer = intercom._build_offer_sdp("192.0.2.20", 6000, 6002, "client", local)
     parsed = intercom.parse_sdp(offer, custom_media_crypto=True)
 
+    assert parsed.medias[0].payload_types == [8, 101]
+    assert parsed.medias[0].pcma_payload_type == 8
     assert offer.count("a=crypto:1 AES_CM_128_HMAC_SHA1_32 inline:") == 2
     assert parsed.medias[0].crypto_inline_key == _LOCAL_AUDIO_KEY
     assert parsed.medias[1].crypto_inline_key == _LOCAL_VIDEO_KEY

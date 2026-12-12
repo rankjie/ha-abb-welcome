@@ -563,8 +563,6 @@ class TestCoordinatorTalkbackAudioFile(unittest.IsolatedAsyncioTestCase):
             scheduled[0].cancel()
 
     async def test_last_rtsp_viewer_detaching_during_playback_defers_close(self) -> None:
-        import asyncio
-
         with tempfile.TemporaryDirectory() as tmpdir:
             wav_path = _write_wav(Path(tmpdir) / "msg.wav", frames=b"\x01\x02" * 160)
             coord, calls, sender, scheduled = self._make_coordinator(initially_active=True)
@@ -586,8 +584,6 @@ class TestCoordinatorTalkbackAudioFile(unittest.IsolatedAsyncioTestCase):
             scheduled[0].cancel()
 
     async def test_force_close_interrupts_playback_with_runtime_error(self) -> None:
-        import asyncio
-
         with tempfile.TemporaryDirectory() as tmpdir:
             wav_path = _write_wav(Path(tmpdir) / "msg.wav", frames=b"\x01\x02" * 160)
             coord, calls, sender, _ = self._make_coordinator(initially_active=False)

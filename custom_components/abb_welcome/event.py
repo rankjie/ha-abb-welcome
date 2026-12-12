@@ -110,26 +110,36 @@ class ABBWelcomeEventEntity(EventEntity):
         }
         self._attr_unique_id = f"{gateway_uuid}_intercom_events"
         self._attr_device_info = device_info
-        self._last_seen_id = ""
+        self._baseline_id: str | None = None
+        self._seen_ids: set[str] = set()
 
     async def async_added_to_hass(self) -> None:
-        data = self._coordinator.data
-        if data and data.events:
-            self._last_seen_id = data.events[0].event_id
-        self._coordinator.async_add_listener(self._handle_update)
+        self._handle_update()
+        self.async_on_remove(self._coordinator.async_add_listener(self._handle_update))
 
     @callback
     def _handle_update(self) -> None:
         data = self._coordinator.data
-        if not data or not data.events:
+        if not data or not data.history_loaded:
+            return
+        # A failed startup poll has no baseline. The first successful page
+        # is existing history, even if it arrives after the entity was added.
+        if self._baseline_id is None:
+            self._baseline_id = data.events[0].event_id if data.events else ""
             return
 
+        # A delayed answer can sort between a ring and a termination already
+        # reported. Remember the IDs in the coordinator's bounded window.
+        pending = []
+        seen_ids = set()
         for evt in data.events:
-            if evt.event_id == self._last_seen_id:
+            if evt.event_id == self._baseline_id:
                 break
-            if evt.event_type == "screenshot":
-                continue
+            seen_ids.add(evt.event_id)
+            if evt.event_id not in self._seen_ids and evt.event_type != "screenshot":
+                pending.append(evt)
 
+        for evt in reversed(pending):
             station = evt.local_name or self._station_names.get(evt.station_id, "")
             label = evt.event_type.replace("-", " ").title()
 
@@ -149,6 +159,6 @@ class ABBWelcomeEventEntity(EventEntity):
                     "event_id": evt.event_id,
                 },
             )
+            self.async_write_ha_state()
 
-        if data.events:
-            self._last_seen_id = data.events[0].event_id
+        self._seen_ids = seen_ids

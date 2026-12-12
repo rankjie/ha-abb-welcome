@@ -19,9 +19,7 @@ from .redaction import get_redacting_logger
 
 _LOGGER = get_redacting_logger(__name__)
 
-# How long the binary_sensor stays ON after a ring (the SIP leg only lasts
-# a few hundred ms; users want a visible ring for at least this long so
-# automations and notifications can react).
+# Keep the existing notification pulse independent of the SIP ring duration.
 RING_HOLD_SECONDS = 5.0
 
 
@@ -37,6 +35,7 @@ async def async_setup_entry(
     gateway_uuid = entry.data.get("gateway_uuid", "unknown")
     sensor = ABBWelcomeRingingSensor(gateway_uuid, gateway_device_info(entry.data))
     data["ringing_sensor"] = sensor
+    sensor.async_on_remove(lambda: data.pop("ringing_sensor", None))
     async_add_entities([sensor])
 
 
@@ -67,7 +66,9 @@ class ABBWelcomeRingingSensor(BinarySensorEntity):
     @callback
     def trigger_ring(self, caller: dict[str, Any]) -> None:
         """Mark the sensor ON for RING_HOLD_SECONDS, then return to OFF."""
-        self._caller = caller
+        if self.hass is None:
+            return
+        self._caller = {**caller, "ring_status": "ringing"}
         self._attr_is_on = True
         self.async_write_ha_state()
 
@@ -81,7 +82,20 @@ class ABBWelcomeRingingSensor(BinarySensorEntity):
             self._cancel_off = None
             self.async_write_ha_state()
 
-        if self.hass is not None:
-            self._cancel_off = async_call_later(
-                self.hass, RING_HOLD_SECONDS, _turn_off
-            )
+        self._cancel_off = async_call_later(
+            self.hass, RING_HOLD_SECONDS, _turn_off
+        )
+
+    @callback
+    def end_ring(self, call_id: str, status: str) -> None:
+        """Ignore a late result for an earlier ring."""
+        if self.hass is None or self._caller.get("call_id") != call_id:
+            return
+        self._caller["ring_status"] = status
+        self.async_write_ha_state()
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._cancel_off is not None:
+            self._cancel_off()
+            self._cancel_off = None
+        await super().async_will_remove_from_hass()

@@ -16,12 +16,21 @@ target:
 | **Fast** | Plain SIP `MESSAGE` without first establishing a targeted call. | Allowed for app-managed devices only when one unlockable door exists. It is blocked with multiple doors because the panel may ignore the requested target. |
 | **Standard** *(app-managed default)* | TLS `INVITE` to bring the call up, then `MESSAGE`, then `BYE`. | Uses the required SIP-TLS port 5061 and avoids assuming port 5060 is available. Adds roughly 1-2 seconds per unlock. |
 
-Second-lock buttons always establish a targeted call, send the MRANGE second-lock
-command `a`, and hang up, including when Fast or Hybrid is selected. The first
-lock keeps the selected strategy, except while its own station rings
-unanswered: the ring holds the gateway's only call slot, so an `INVITE` gets
-`486 Busy Here`, and the first lock sends the plain `MESSAGE` instead, which
-opens the ringing station. Second-lock availability comes from the
+For Fast and the plain-message part of Hybrid, app-managed panels use
+SIP-TLS on port 5061. Web-admin gateways use TCP on port 5060.
+
+An incoming call occupies the gateway's only call slot even after pickup.
+To open the **calling station's primary lock**, HA sends a plain `MESSAGE`
+while the station rings, during preview and after HA answers. This applies
+even with Standard because a second `INVITE` can return `486 Busy Here`.
+The configured strategy still applies to other stations and resumes for the
+calling station when the call ends. The gateway may stay busy briefly after
+hangup.
+
+This exception does not apply to a second lock or a configured opener code.
+For MRANGE, a second-lock request uses a targeted call and command `a`.
+HA can reuse its outgoing call to that station.
+Second-lock availability comes from the
 gateway device list or the pairing ACL's `secondunlock` flag. Reload the
 integration or run `abb_welcome.refresh_doors` after changing this setting on a
 web-admin gateway; app-managed topology changes require re-pairing.

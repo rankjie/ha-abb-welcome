@@ -407,6 +407,37 @@ def test_empty_screenshot_query_is_checked_and_latest_page_is_polled_again() -> 
     assert [event.event_id for event in data.events] == ["newest", "initial"]
 
 
+def test_initial_history_error_and_empty_history_are_distinct():
+    instance = _coordinator(_Session([requests.Timeout(), [], []]))
+    assert not instance.poll_events().history_loaded
+    assert instance.poll_events().history_loaded
+
+
+@pytest.mark.parametrize("malformed", [
+    None, {}, [None], [dict(_event("bad"), id=["bad"])],
+    [dict(_event("bad"), type={})], [dict(_event("bad"), belongsTo=["bad"])],
+])
+def test_invalid_initial_history_never_becomes_a_successful_baseline(malformed, caplog):
+    session = _Session([malformed, [_event("baseline")], []])
+    instance = _coordinator(session)
+    assert not instance.poll_events().history_loaded
+    assert session.closed
+    assert "Portal history poll failed" in caplog.text
+    recovered = instance.poll_events()
+    assert recovered.history_loaded
+    assert recovered.last_event.event_id == "baseline"
+
+
+def test_one_bad_record_cannot_drop_valid_history_or_publish_unknown_events(caplog):
+    session = _Session([[
+        _event("valid"), dict(_event("bad"), id={}),
+        _event("private-record", event_type="acl-update"),
+    ], []])
+    data = _coordinator(session).poll_events()
+    assert [event.event_id for event in data.events] == ["valid"]
+    assert "private-record" not in caplog.text
+
+
 def test_poll_failure_logs_safe_error_class_without_exception_details(caplog) -> None:
     session = _Session(
         [requests.ConnectionError("private response must not be logged")]
@@ -549,14 +580,14 @@ def test_station_snapshots_keep_the_newest_image_from_each_station() -> None:
 def test_ring_poll_refreshes_until_a_new_screenshot_arrives(monkeypatch) -> None:
     async def _run() -> None:
         instance = _coordinator(_Session([]))
-        instance._data.latest_screenshot_event_id = "before-ring"
+        instance._data.latest_screenshot_event = instance._decode_event(_screenshot("before-ring"))
         refreshes = 0
 
         async def _refresh() -> None:
             nonlocal refreshes
             refreshes += 1
             if refreshes == 2:
-                instance._data.latest_screenshot_event_id = "after-ring"
+                instance._data.latest_screenshot_event = instance._decode_event(_screenshot("after-ring"))
 
         class _Hass:
             @staticmethod
@@ -588,7 +619,7 @@ def test_repeated_ring_replaces_the_existing_poll_sequence() -> None:
         started = asyncio.Event()
         cancelled = 0
 
-        async def _poll(_previous_id: str) -> None:
+        async def _poll(_station_id: str, _previous_id: str) -> None:
             nonlocal cancelled
             started.set()
             try:
@@ -711,6 +742,122 @@ def _surveillance(event_id: str, station_id: str, name: str, timestamp: str):
 def _linked(event: dict[str, Any], root_id: str) -> dict[str, Any]:
     event["belongsTo"] = root_id
     return event
+
+
+def test_stale_page_does_not_rewind_latest_image_or_event(monkeypatch):
+    monkeypatch.setattr(coordinator_module, "HISTORY_EVENT_CAP", 2)
+    instance = _coordinator(_Session([
+        [_jpeg_screenshot("fresh", "2026-03-02T00:00:00Z")],
+        [_event("next", timestamp="2026-03-04T00:00:00Z"),
+         _event("other", timestamp="2026-03-03T00:00:00Z")],
+        [_jpeg_screenshot("old", "2026-03-01T00:00:01Z"),
+         _event("old-ring", timestamp="2026-03-01T00:00:00Z")],
+    ]))
+    instance.poll_events()
+    instance.poll_events()
+    data = instance.poll_events()
+    assert data.latest_screenshot_event_id == "fresh"
+    assert data.latest_screenshot == b"\xff\xd8fresh"
+    assert data.last_event.event_id == "next"
+    assert [event.event_id for event in data.events] == ["next", "other"]
+
+
+def test_linked_picture_waits_for_its_parent_instead_of_using_another_door():
+    stamp = "2026-03-02T00:00:00Z"
+    instance = _coordinator(_Session([
+        [_linked(_jpeg_screenshot("picture", stamp), "back-view"),
+         _surveillance("front-view", "01", "Front", stamp)],
+        [_surveillance("back-view", "02", "Back", stamp)],
+    ]))
+    first = instance.poll_events()
+    assert first.latest_screenshot_event_id == "picture"
+    assert not first.latest_screenshots_by_station
+    data = instance.poll_events()
+    assert set(data.latest_screenshots_by_station) == {"02"}
+    assert data.latest_screenshots_by_station["02"].event_id == "picture"
+
+
+def test_picture_follows_an_explicit_parent_chain_before_nearby_calls():
+    stamp = "2026-03-02T00:00:00Z"
+    instance = _coordinator(_Session([[
+        _linked(_jpeg_screenshot("picture", stamp), "answered"),
+        _linked(_event("answered", event_type="call-answered", timestamp=stamp), "back"),
+        _surveillance("front", "01", "Front", stamp),
+        _surveillance("back", "02", "Back", "2026-03-01T23:59:49Z"),
+    ]]))
+    by_station = instance.poll_events().latest_screenshots_by_station
+    assert set(by_station) == {"02"}
+    assert by_station["02"].event_id == "picture"
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [([], {"01"}), ([_surveillance("other", "02", "Back", "2026-03-02T00:00:01Z")], set())],
+)
+def test_unlinked_picture_only_matches_one_unambiguous_nearby_station(extra, expected):
+    stamp = "2026-03-02T00:00:00Z"
+    instance = _coordinator(_Session([[
+        _jpeg_screenshot("picture", stamp),
+        _surveillance("front", "01", "Front", stamp),
+        *extra,
+    ]]))
+    assert set(instance.poll_events().latest_screenshots_by_station) == expected
+
+
+def test_old_unlinked_photo_cannot_be_assigned_to_the_next_ring():
+    instance = _coordinator(_Session([
+        [_jpeg_screenshot("before", "2026-03-01T10:00:00Z")],
+        [_surveillance("next", "02", "Back", "2026-03-01T10:00:12Z")],
+    ]))
+    instance.poll_events()
+    data = instance.poll_events()
+    assert data.latest_screenshot_event_id == "before"
+    assert not data.latest_screenshots_by_station
+
+
+def test_conflicting_call_chain_keeps_the_picture_out_of_both_cameras():
+    stamp = "2026-03-02T00:00:00Z"
+    answer = _surveillance("answered", "01", "Front", stamp)
+    answer["type"] = "com.abb.ispf.event.welcome.call-answered"
+    instance = _coordinator(_Session([[
+        _linked(_jpeg_screenshot("picture", stamp), "answered"),
+        _linked(answer, "back"),
+        _surveillance("back", "02", "Back", stamp),
+    ]]))
+    assert not instance.poll_events().latest_screenshots_by_station
+
+
+def test_long_valid_event_preserves_station_metadata_and_short_state_attribute():
+    payload = {"details": "x" * 550, "local_id": "sip:02@example.invalid", "local_name": "Back"}
+    event = _event("ring", payload=base64.b64encode(json.dumps(payload).encode()).decode())
+    instance = _coordinator(_Session([[event], []]))
+    ring = instance.poll_events().last_event
+    assert (ring.station_id, ring.local_name) == ("02", "Back")
+    assert len(ring.payload_text) == 500
+
+
+def test_other_door_picture_does_not_end_the_ring_poll(monkeypatch):
+    async def run():
+        stamp = "2026-03-02T00:00:00Z"
+        session = _Session([
+            [_linked(_jpeg_screenshot(f"{station}-shot", stamp), station),
+             _surveillance(station, station, station, stamp)]
+            for station in ["back", "front"]
+        ])
+        instance = _coordinator(session)
+        instance.hass = types.SimpleNamespace(async_create_background_task=asyncio.create_task)
+
+        async def refresh():
+            instance.poll_events()
+
+        instance.async_request_refresh = refresh
+        monkeypatch.setattr(coordinator_module, "RING_EVENT_POLL_DELAYS", (0.0, 0.0, 0.0))
+        instance.async_schedule_ring_poll("front")
+        await instance._ring_poll_task
+        assert len(session.calls) == 2
+        assert instance._data.latest_screenshots_by_station["front"].event_id == "front-shot"
+
+    asyncio.run(run())
 
 
 def test_live_view_screenshots_follow_their_surveillance_call_station() -> None:

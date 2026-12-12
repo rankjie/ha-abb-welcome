@@ -3,8 +3,9 @@
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=rankjie&repository=ha-abb-welcome&category=integration)
 
 Open the door, see who is ringing and talk to them, for ABB Welcome and
-Busch-Jaeger door intercoms. Pairing uses your MyBuildings account once; after
-that everything runs on your local network.
+Busch-Jaeger door intercoms. Ring detection, live calls and door controls use
+your local network. Pairing, call history and visitor screenshots use
+MyBuildings.
 
 ## What you get
 
@@ -78,8 +79,11 @@ Turning the switch off ends the call.
 
 ### When someone rings
 
-The ringing sensor turns on, and the camera for that door is unlocked for 2
-minutes without touching the switch.
+The ringing sensor pulses for five seconds. Its
+[`ring_status` attribute](docs/reference.md#ring-status) tracks the call after
+the pulse. With pickup enabled, the camera for that door becomes available
+automatically. If the ring ends unanswered by Home Assistant, its streaming
+window closes.
 
 - Opening the camera **answers the call**: the indoor stations stop ringing.
 - To watch first and let the others keep ringing, turn on the **Ring preview**
@@ -121,7 +125,7 @@ Open the integration's **Configure** menu.
 | Serve camera streams to the LAN over RTSP | Needed for Scrypted. Turn it off if you do not use it. |
 | Advertised LAN host, Preferred RTSP port | Leave as they are unless Scrypted cannot reach the stream. |
 | Allow pickup from streams | Whether opening the camera may take a ringing call. |
-| Video size taken from a ringing station | A ringing station can offer its camera at several sizes, and the gateway may send each size to only one device. If the ABB Welcome app loses video while Home Assistant shows a ring, pick a size the app does not use. Some sizes may carry no video at all: on one system only 352x288 and 1280x720 did ([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)). Default: the first size offered. |
+| Video size taken from a ringing station | Defaults to the first offered size. Some sizes may carry no video. Changing size alone cannot guarantee a picture in the Welcome app. See [preview order and video size](docs/gateway-behavior.md#preview-order-and-video-size). |
 | Show the last station screenshot as the camera still image | Turn it off if you do not want an old screenshot shown while the live view connects. The Apple Home doorbell snapshot uses this image too. |
 
 ## Something not working?
@@ -143,6 +147,7 @@ The full list is in [Troubleshooting](docs/troubleshooting.md).
 ## More
 
 - [Setup and pairing](docs/setup.md)
+- [Gateway behavior and field reports](docs/gateway-behavior.md)
 - [Calls and streaming](docs/calls.md)
 - [Unlocking doors](docs/unlocking.md)
 - [Apple Home](docs/apple-home.md)

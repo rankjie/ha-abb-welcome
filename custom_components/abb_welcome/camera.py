@@ -86,9 +86,8 @@ from .rtsp_server import (
     RtspSession,
 )
 from .streaming_state import (
-    ARM_REASON_RING,
-    disarm,
     end_live,
+    end_ring,
     get_state,
     is_armed,
     is_camera_still_image_enabled,
@@ -444,7 +443,7 @@ class StationStreamCoordinator:
     @property
     def talkback_ready(self) -> bool:
         """True when talking can start; on a previewed call that answers it."""
-        return self.session.talkback_ready or self.session.previewing
+        return self.session.talkback_ready or self.session.can_answer_with_audio
 
     @property
     def previewing(self) -> bool:
@@ -476,9 +475,9 @@ class StationStreamCoordinator:
         ]
 
     def _notify_state(self) -> None:
-        for callback in list(self._state_callbacks):
+        for notify in list(self._state_callbacks):
             try:
-                callback()
+                notify()
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("[abb] stream coordinator callback failed: %s", err)
 
@@ -516,7 +515,7 @@ class StationStreamCoordinator:
                     return False
                 if not self.session.active:
                     await self.session.open()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             self._discard_rtsp_play_session(sess)
             if not self._rtsp_play_sessions:
                 self.session.set_packet_handlers(on_video=None, on_audio=None)
@@ -556,15 +555,10 @@ class StationStreamCoordinator:
     def _on_gateway_call_ended(self, call_id: str, reason: str) -> None:
         self._talkback_owner = ""
         self._stream_generation += 1
+        # A card can borrow the ring window without owning a live window.
+        # Close it before RTSP clients reconnect and dial the station again.
+        end_ring(self.hass, self.entry_id, call_id, reason)
         end_live(self.hass, self.entry_id, str(self.door.station_id or "").strip())
-        if reason == "remote_cancel":
-            # The previewed ring is over, typically because another station
-            # picked up. Stream clients reconnect on their own, and while the
-            # ring arm lasted that would call the door station right into the
-            # conversation.
-            state = get_state(self.hass, self.entry_id)
-            if state.armed and state.reason == ARM_REASON_RING:
-                disarm(self.hass, self.entry_id)
         if not self._rtsp_play_sessions:
             self._notify_state()
             return
@@ -725,7 +719,7 @@ class StationStreamCoordinator:
         The backchannel talks whenever nobody else does: a talk service that
         names its own session takes over, and an audio file plays undisturbed.
         """
-        if self._active_file_playbacks:
+        if self._active_file_playbacks or not self.talkback_ready:
             return
         if self.session.previewing:
             # Microphone audio is the viewer picking up; packets are dropped
@@ -735,8 +729,6 @@ class StationStreamCoordinator:
                     self._answer_for_backchannel(),
                     name=f"abb_answer_{self.door.station_id or self.door.address}",
                 )
-            return
-        if not self.session.talkback_ready:
             return
         owner = _backchannel_owner(sess)
         if self._talkback_owner not in ("", owner):
@@ -887,7 +879,13 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         )
         self._attr_unique_id = f"{gateway_uuid}_camera_{station_key}{camera_suffix}"
         self._attr_device_info = device_info
+        # go2rtc shares one namespace across gateways. Keep the legacy path for
+        # the first configured gateway, regardless of platform startup order.
+        first = hass.config_entries.async_entries(DOMAIN)[0]
         self._stream_name = f"abb_{station_key}{camera_suffix}"
+        if first.entry_id != entry_id:
+            self._stream_name += f"_{entry_id.lower()}"
+        self._go2rtc_registered = False
 
         self._rtsp = RtspServer(
             host="127.0.0.1",
@@ -1157,65 +1155,55 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
             return
         session = _go2rtc_session(self.hass)
         src = self._rtsp.url
-        attempts: tuple[tuple[str, dict[str, str]], ...] = (
-            ("put", {"name": self._stream_name, "src": src}),
-            ("patch", {"name": self._stream_name, "src": src}),
-        )
-        for method, params in attempts:
-            try:
-                request = getattr(session, method)
-                async with request(
-                    urljoin(base_url, "api/streams"),
-                    params=params,
-                    timeout=_REQUEST_TIMEOUT,
-                ) as resp:
-                    await resp.read()
-                    if resp.status in (
-                        HTTPStatus.OK,
-                        HTTPStatus.CREATED,
-                        HTTPStatus.NO_CONTENT,
-                    ):
-                        _LOGGER.info(
-                            "[abb] camera %s: registered go2rtc stream %s -> %s "
-                            "camera_index=%s",
-                            self._attr_name, self._stream_name, src,
-                            self._camera_index
-                            if self._camera_index is not None
-                            else "default",
-                        )
-                        return
-            except (ClientError, TimeoutError) as err:
-                _LOGGER.debug(
-                    "[abb] camera %s: go2rtc %s registration error: %s",
-                    self._door.name, method.upper(), err,
+        try:
+            # The loopback server gets a new port on each load. PUT would
+            # persist this temporary address in go2rtc's configuration.
+            async with session.patch(
+                urljoin(base_url, "api/streams"),
+                params={"name": self._stream_name, "src": src},
+                timeout=_REQUEST_TIMEOUT,
+            ) as resp:
+                await resp.read()
+                if resp.status not in (HTTPStatus.OK, HTTPStatus.CREATED, HTTPStatus.NO_CONTENT):
+                    _LOGGER.warning(
+                        "[abb] camera %s: go2rtc registration returned HTTP %d",
+                        self._door.name, resp.status,
+                    )
+                    return
+                self._go2rtc_registered = True
+                _LOGGER.info(
+                    "[abb] camera %s: registered go2rtc stream %s -> %s",
+                    self._attr_name, self._stream_name, src,
                 )
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.warning(
+                "[abb] camera %s: go2rtc registration failed: %s", self._door.name, err
+            )
 
     async def _unregister_from_go2rtc(self) -> None:
         base_url = _go2rtc_url(self.hass)
-        if base_url is None:
+        if base_url is None or not self._go2rtc_registered:
             return
         session = _go2rtc_session(self.hass)
-        for params in (
-            {"name": self._stream_name},
-            {"src": self._stream_name},
-        ):
-            try:
-                async with session.delete(
-                    urljoin(base_url, "api/streams"),
-                    params=params,
-                    timeout=_REQUEST_TIMEOUT,
-                ) as resp:
-                    await resp.read()
-                    if resp.status in (
-                        HTTPStatus.OK,
-                        HTTPStatus.NO_CONTENT,
-                    ):
-                        return
-            except (ClientError, TimeoutError) as err:
-                _LOGGER.debug(
-                    "[abb] camera %s: go2rtc DELETE %s failed: %s",
-                    self._door.name, params, err,
-                )
+        try:
+            # Without src, go2rtc returns the stream list with HTTP 200.
+            async with session.delete(
+                urljoin(base_url, "api/streams"),
+                params={"src": self._stream_name},
+                timeout=_REQUEST_TIMEOUT,
+            ) as resp:
+                await resp.read()
+                if resp.status not in (HTTPStatus.OK, HTTPStatus.NO_CONTENT):
+                    _LOGGER.warning(
+                        "[abb] camera %s: go2rtc removal returned HTTP %d",
+                        self._door.name, resp.status,
+                    )
+                    return
+                self._go2rtc_registered = False
+        except (ClientError, TimeoutError) as err:
+            _LOGGER.warning(
+                "[abb] camera %s: go2rtc removal failed: %s", self._door.name, err
+            )
 
     # ------------------------------------------------------------------ #
     # RTSP server callbacks                                              #

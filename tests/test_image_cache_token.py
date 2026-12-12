@@ -90,14 +90,11 @@ image = _load_image_module()
 class _Coordinator:
     def __init__(self) -> None:
         self.data = types.SimpleNamespace(
-            latest_screenshot=b"first",
-            latest_screenshot_event_id="event-1",
-            events=[
-                types.SimpleNamespace(
-                    event_id="event-1",
-                    timestamp="2026-08-25T12:00:00Z",
-                )
-            ],
+            latest_screenshot_event=types.SimpleNamespace(
+                image_data=b"first",
+                event_id="event-1",
+                timestamp="2026-08-25T12:00:00Z",
+            ),
         )
 
 
@@ -109,14 +106,10 @@ def test_new_screenshot_changes_entity_picture_url_immediately() -> None:
     entity._sync_from_coordinator()
     first_url = entity.entity_picture
 
-    coordinator.data.latest_screenshot = b"second"
-    coordinator.data.latest_screenshot_event_id = "event-2"
-    coordinator.data.events.insert(
-        0,
-        types.SimpleNamespace(
-            event_id="event-2",
-            timestamp="2026-08-25T12:01:00Z",
-        ),
+    coordinator.data.latest_screenshot_event = types.SimpleNamespace(
+        image_data=b"second",
+        event_id="event-2",
+        timestamp="2026-08-25T12:01:00Z",
     )
     entity._sync_from_coordinator()
     second_url = entity.entity_picture

@@ -107,6 +107,13 @@ def test_remote_rtcp_endpoint_resolution() -> None:
     )
 
 
+def test_sdp_hold_address_supplies_no_rtp_or_rtcp_destination() -> None:
+    desc = intercom.parse_sdp(
+        "c=IN IP4 192.0.2.10\r\nm=audio 5004 RTP/AVP 8\r\nc=IN IP4 0.0.0.0\r\n"
+    ).medias[0]
+    assert media._remote_media_endpoints(desc) is None
+
+
 def test_rtcp_mux_selects_rtp_transport() -> None:
     rtp_transport = object()
     rtcp_transport = object()

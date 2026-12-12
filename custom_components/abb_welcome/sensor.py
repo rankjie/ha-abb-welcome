@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -46,6 +45,7 @@ async def async_setup_entry(
     if "sip_listener" in data:
         listener_sensor = ABBWelcomeListenerStateSensor(gateway_uuid, device_info)
         data["listener_state_sensor"] = listener_sensor
+        listener_sensor.async_on_remove(lambda: data.pop("listener_state_sensor", None))
         sensors.append(listener_sensor)
 
     if sensors:
@@ -78,7 +78,8 @@ class ABBWelcomeLastEventSensor(SensorEntity):
         self._attr_device_info = device_info
 
     async def async_added_to_hass(self) -> None:
-        self._coordinator.async_add_listener(self._handle_update)
+        await super().async_added_to_hass()
+        self.async_on_remove(self._coordinator.async_add_listener(self._handle_update))
 
     @callback
     def _handle_update(self) -> None:

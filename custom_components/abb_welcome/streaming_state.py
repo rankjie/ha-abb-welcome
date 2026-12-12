@@ -11,7 +11,7 @@ Three paths flip armed True:
 * the user toggles ``switch.<gateway>_streaming_enabled`` on
   (manual arm; auto-disarms after ``MANUAL_ARM_SECONDS``)
 * the SIP listener observes an inbound INVITE for an outdoor station
-  while pickup is allowed (auto arm; auto-disarms after
+  while pickup is allowed (until the ring or answered call ends, at most
   ``RING_ARM_SECONDS``)
 * a live view holds the station open (live arm; no timer). Each holder is
   a frontend websocket subscription, so a closed or disconnected browser
@@ -72,6 +72,7 @@ class ArmedState:
     armed: bool = False
     reason: str = ""
     target_station_id: str = ""
+    ring_call_id: str = ""
     until_monotonic: float = 0.0
     auto_disarm_task: asyncio.Task | None = None
     live_owners: set[str] = field(default_factory=set)
@@ -194,6 +195,7 @@ def arm(
     reason: str,
     duration: float,
     station_id: str | None = None,
+    ring_call_id: str = "",
 ) -> None:
     """Arm streaming for ``duration`` seconds; cancels any existing timer.
 
@@ -209,6 +211,7 @@ def arm(
     state.armed = True
     state.reason = reason
     state.target_station_id = str(station_id or "").strip()
+    state.ring_call_id = ring_call_id
     state.until_monotonic = time.monotonic() + duration
 
     async def _auto_off() -> None:
@@ -218,12 +221,13 @@ def arm(
             return
         # Only disarm if we're still the active timer (a newer arm() may have
         # taken over with a different until time).
-        cur = get_state(hass, entry_id)
-        if cur.auto_disarm_task is not asyncio.current_task():
+        cur = hass.data.get(DOMAIN, {}).get(entry_id, {}).get("armed_state")
+        if cur is not state or cur.auto_disarm_task is not asyncio.current_task():
             return
         cur.armed = False
         cur.reason = ""
         cur.target_station_id = ""
+        cur.ring_call_id = ""
         cur.until_monotonic = 0.0
         cur.auto_disarm_task = None
         async_dispatcher_send(hass, signal_armed_changed(entry_id))
@@ -244,6 +248,19 @@ def arm(
 
 
 @callback
+def end_ring(hass: HomeAssistant, entry_id: str, call_id: str, status: str) -> None:
+    """Keep the ring window through pickup, then close it with its own call."""
+    state = hass.data.get(DOMAIN, {}).get(entry_id, {}).get("armed_state")
+    if (
+        status != "answered"
+        and state is not None
+        and state.reason == ARM_REASON_RING
+        and state.ring_call_id == call_id
+    ):
+        disarm(hass, entry_id)
+
+
+@callback
 def disarm(hass: HomeAssistant, entry_id: str) -> None:
     """Force-disarm streaming."""
     state = get_state(hass, entry_id)
@@ -255,6 +272,7 @@ def disarm(hass: HomeAssistant, entry_id: str) -> None:
     state.armed = False
     state.reason = ""
     state.target_station_id = ""
+    state.ring_call_id = ""
     state.until_monotonic = 0.0
     state.live_owners.clear()
     async_dispatcher_send(hass, signal_armed_changed(entry_id))
@@ -312,6 +330,6 @@ def end_live(hass: HomeAssistant, entry_id: str, station_id: str) -> None:
     Stream clients reconnect on their own; leaving the window open would
     call the station again for a viewer that never asked for it.
     """
-    state = get_state(hass, entry_id)
-    if state.live_owners and state.target_station_id == station_id:
+    state = hass.data.get(DOMAIN, {}).get(entry_id, {}).get("armed_state")
+    if state is not None and state.live_owners and state.target_station_id == station_id:
         disarm(hass, entry_id)

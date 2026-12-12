@@ -845,12 +845,14 @@ class _RTPProtocol(asyncio.DatagramProtocol):
         on_first_packet: Callable[[bytes], None] | None,
         label: str = "rtp",
         *,
+        accepted_pts: tuple[int, ...] | None = None,
         track_h264_nals: bool = False,
         drop_muxed_rtcp: bool = False,
         encryption_key: bytes | None = None,
     ) -> None:
         self._on_packet = on_packet
         self._rewrite_pt = rewrite_pt
+        self._accepted_pts = accepted_pts
         self._on_first_packet = on_first_packet
         self.label = label
         self._drop_muxed_rtcp = drop_muxed_rtcp
@@ -885,7 +887,11 @@ class _RTPProtocol(asyncio.DatagramProtocol):
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("on_packet handler raised: %s", err)
             return
-        elif self._encryption_key is not None:
+        if self._accepted_pts is not None and (
+            len(data) < 12 or data[1] & 0x7F not in self._accepted_pts
+        ):
+            return
+        if self._encryption_key is not None:
             try:
                 data = _decrypt_rtp_payload(
                     data, self._encryption_key, h264=self.h264_nals is not None,
@@ -951,17 +957,19 @@ class _RemoteMediaEndpoints:
     rtcp: tuple[str, int]
     rtcp_mux: bool
     explicit_rtcp: bool
+    can_send: bool = True
 
 
 def _remote_media_endpoints(
     media: MediaDescription,
 ) -> _RemoteMediaEndpoints | None:
     """Resolve RTP and RTCP destinations from one SDP media description."""
-    if not media.connection_ip or not 1 <= media.port <= 65535:
+    if not media.has_media_destination:
         return None
     rtp = (media.connection_ip, media.port)
+    can_send = media.direction != "sendonly"
     if media.rtcp_mux:
-        return _RemoteMediaEndpoints(rtp, rtp, True, media.rtcp_port is not None)
+        return _RemoteMediaEndpoints(rtp, rtp, True, media.rtcp_port is not None, can_send)
     rtcp_port = media.rtcp_port
     if rtcp_port is None:
         rtcp_port = media.port + 1
@@ -973,6 +981,7 @@ def _remote_media_endpoints(
         (rtcp_ip, rtcp_port),
         False,
         media.rtcp_port is not None,
+        can_send,
     )
 
 
@@ -1009,7 +1018,7 @@ class StreamSession:
     """
 
     VIDEO_SDP_PT = 96
-    AUDIO_SDP_PT = 8  # PCMA static PT — no rewrite needed.
+    AUDIO_SDP_PT = 8  # Static PCMA on the RTSP leg.
 
     def __init__(
         self,
@@ -1088,7 +1097,7 @@ class StreamSession:
     def has_pending_call(self) -> bool:
         listener = self._incoming_listener
         station_id = str(self._door.station_id or "").strip()
-        if listener is None or not station_id:
+        if self._camera_index is not None or listener is None or not station_id:
             return False
         exact_check = getattr(listener, "has_pending_call_for_station", None)
         return bool(callable(exact_check) and exact_check(station_id))
@@ -1109,6 +1118,10 @@ class StreamSession:
     def previewing(self) -> bool:
         """True while a ringing call is watched but not yet answered."""
         return self._previewing
+
+    @property
+    def can_answer_with_audio(self) -> bool:
+        return self._previewing and self._talkback_sock is not None
 
     @property
     def talkback_talking(self) -> bool:
@@ -1205,7 +1218,6 @@ class StreamSession:
 
     async def open(self) -> None:
         """Dial gateway and start receiving RTP."""
-        loop = asyncio.get_running_loop()
         self._accepted_incoming_call_id = None
         self._accepted_incoming_ack_received = None
         self._previewing = False
@@ -1265,10 +1277,20 @@ class StreamSession:
             self._close_media_io()
             raise
         self._call = call
+        try:
+            await self._start_media(call)
+        except BaseException:
+            # The gateway has already allocated the call. Closing just the
+            # local sockets would leave its call slot in use.
+            await self.close()
+            raise
         if accepted_incoming:
             self._start_incoming_end_watcher(call.call_id)
         else:
             self._start_outbound_end_watcher(call.call_id)
+
+    async def _start_media(self, call: CallState) -> None:
+        loop = asyncio.get_running_loop()
         if self._camera_index is not None and self._accepted_incoming_call_id is None:
             switch_body = f"d:{self._camera_index}"
             _LOGGER.info(
@@ -1276,43 +1298,22 @@ class StreamSession:
                 "call_id=%s body=%r",
                 self._camera_index, self._door.name, call.call_id, switch_body,
             )
-            try:
-                response = await self._dialer.send_active_message(
-                    switch_body, timeout=3.0
-                )
-                if response is None:
-                    _LOGGER.warning(
-                        "[abb] media: camera index %d switch timed out for "
-                        "door=%s call_id=%s; continuing stream so logs show RTP",
-                        self._camera_index, self._door.name, call.call_id,
-                    )
-                else:
-                    _LOGGER.info(
-                        "[abb] media: camera index %d switch accepted for "
-                        "door=%s call_id=%s response=%s",
-                        self._camera_index, self._door.name, call.call_id,
-                        response.start_line,
-                    )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.exception(
-                    "[abb] media: camera index %d switch failed for door=%s "
-                    "call_id=%s body=%r; continuing default video: %s",
-                    self._camera_index, self._door.name, call.call_id,
-                    switch_body, err,
-                )
+            # A rejected or unconfirmed switch could show the default
+            # camera under a different camera's name.
+            await self._dialer.send_active_message(
+                switch_body, call_id=call.call_id, timeout=3.0
+            )
 
         for m in call.answer.medias:
             remote_endpoints = _remote_media_endpoints(m)
             if m.media == "audio" and remote_endpoints is not None:
+                pt = m.pcma_payload_type
+                if pt is None:
+                    continue
                 self._audio_receive_key, self._audio_send_key = (
                     _directional_media_encryption_keys(m, call.local_send_keys)
                 )
-                if m.payload_types:
-                    self._remote_audio_pt = (
-                        8
-                        if 8 in m.payload_types
-                        else m.payload_types[0]
-                    )
+                self._remote_audio_pt = pt
                 self._endpoints = _MediaEndpoints(
                     audio=remote_endpoints,
                     video=self._endpoints.video,
@@ -1344,6 +1345,8 @@ class StreamSession:
                     video=remote_endpoints,
                 )
 
+        if self._endpoints.audio is None and self._endpoints.video is None:
+            raise RuntimeError("no compatible media in the gateway's SDP")
         _LOGGER.info(
             "[abb] media encryption negotiation: audio_receive=%s "
             "audio_send=%s video_receive=%s video_send=%s",
@@ -1384,67 +1387,56 @@ class StreamSession:
                 self._endpoints.video and self._endpoints.video.rtcp_mux
             ),
         )
-        if self._endpoints.audio is not None and self._audio_sock is not None:
-            try:
-                # asyncio takes ownership of the receive socket below. Duplicate
-                # it first so the cadence thread can send from the exact same
-                # negotiated UDP source port without touching the transport.
-                self._talkback_sock = self._audio_sock.dup()
-            except OSError:
-                self._close_media_io()
-                raise
-        try:
-            self._video_transport, _ = await loop.create_datagram_endpoint(
-                lambda: self._video_proto, sock=self._video_sock
+        if self._endpoints.audio and self._endpoints.audio.can_send:
+            # asyncio takes ownership of the receive socket below. Duplicate
+            # it first so the cadence thread can send from the exact same
+            # negotiated UDP source port without touching the transport.
+            self._talkback_sock = self._audio_sock.dup()
+        self._video_transport, _ = await loop.create_datagram_endpoint(
+            lambda: self._video_proto, sock=self._video_sock
+        )
+        self._video_rtcp_transport, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, sock=self._video_rtcp_sock
+        )
+
+        self._audio_proto = _RTPProtocol(
+            on_packet=_on_audio,
+            rewrite_pt=self.AUDIO_SDP_PT,
+            # Do not relabel telephone-event as speech.
+            accepted_pts=(self._remote_audio_pt, self.AUDIO_SDP_PT)
+            if self._endpoints.audio else (),
+            on_first_packet=None,
+            label="audio",
+            encryption_key=self._audio_receive_key,
+            drop_muxed_rtcp=bool(
+                self._endpoints.audio and self._endpoints.audio.rtcp_mux
+            ),
+        )
+        self._audio_transport, _ = await loop.create_datagram_endpoint(
+            lambda: self._audio_proto, sock=self._audio_sock
+        )
+        self._audio_rtcp_transport, _ = await loop.create_datagram_endpoint(
+            asyncio.DatagramProtocol, sock=self._audio_rtcp_sock
+        )
+
+        # Punch and subsequent keepalives use the negotiated payload types.
+        if self._endpoints.audio and self._endpoints.audio.can_send:
+            await self._punch(
+                self._audio_transport,
+                self._endpoints.audio.rtp,
+                pt=self._remote_audio_pt,
+                encryption_key=self._audio_send_key,
             )
-            self._video_rtcp_transport, _ = await loop.create_datagram_endpoint(
-                asyncio.DatagramProtocol, sock=self._video_rtcp_sock
+        if self._endpoints.video and self._endpoints.video.can_send:
+            await self._punch(
+                self._video_transport,
+                self._endpoints.video.rtp,
+                pt=self._remote_video_pt,
+                encryption_key=self._video_send_key,
             )
 
-            self._audio_proto = _RTPProtocol(
-                on_packet=_on_audio,
-                rewrite_pt=None,
-                on_first_packet=None,
-                label="audio",
-                encryption_key=self._audio_receive_key,
-                drop_muxed_rtcp=bool(
-                    self._endpoints.audio and self._endpoints.audio.rtcp_mux
-                ),
-            )
-            self._audio_transport, _ = await loop.create_datagram_endpoint(
-                lambda: self._audio_proto, sock=self._audio_sock
-            )
-            self._audio_rtcp_transport, _ = await loop.create_datagram_endpoint(
-                asyncio.DatagramProtocol, sock=self._audio_rtcp_sock
-            )
-        except BaseException:
-            self._close_media_io()
-            raise
-
-        try:
-            # Punch audio with PCMA PT (8) and video with H.264 PT (102) so
-            # the gateway recognises them as legitimate media flows.
-            # Keepalives later in ``_keepalive_loop`` use the same PTs.
-            if self._endpoints.audio:
-                await self._punch(
-                    self._audio_transport,
-                    self._endpoints.audio.rtp,
-                    pt=self._remote_audio_pt,
-                    encryption_key=self._audio_send_key,
-                )
-            if self._endpoints.video:
-                await self._punch(
-                    self._video_transport,
-                    self._endpoints.video.rtp,
-                    pt=self._remote_video_pt,
-                    encryption_key=self._video_send_key,
-                )
-
-            if not self._previewing:
-                await self._start_talk_sender()
-        except BaseException:
-            self._close_media_io()
-            raise
+        if not self._previewing:
+            await self._start_talk_sender()
 
         self._stop.clear()
         self._keepalive_task = asyncio.create_task(
@@ -1492,6 +1484,8 @@ class StreamSession:
         async with self._answer_lock:
             if not self._previewing:
                 return
+            if not self.can_answer_with_audio:
+                raise RuntimeError("the ringing station did not offer compatible talkback audio")
             call_id = self._accepted_incoming_call_id
             answered = await self._incoming_listener.answer_previewed_call(call_id)
             if not answered or self._accepted_incoming_call_id != call_id:
@@ -1582,13 +1576,11 @@ class StreamSession:
         station_id = str(self._door.station_id or "").strip()
         if listener is None or not station_id:
             return None
-        pending_call_for_station = getattr(listener, "pending_call_for_station", None)
-        if (
-            callable(pending_call_for_station)
-            and pending_call_for_station(station_id)
-            and self._pickup_allowed is not None
-            and not self._pickup_allowed()
-        ):
+        if not listener.pending_call_for_station(station_id):
+            return None
+        if self._camera_index is not None:
+            raise GatewayBusyError("only the primary camera can take a ringing call")
+        if self._pickup_allowed is not None and not self._pickup_allowed():
             _LOGGER.info(
                 "[abb] media: refusing incoming pickup for door=%s station=%s "
                 "because pickup is disabled",
@@ -1596,28 +1588,15 @@ class StreamSession:
                 station_id,
             )
             raise RuntimeError("ABB Welcome incoming-call pickup is disabled")
-        accept = getattr(listener, "accept_pending_call", None)
-        if not callable(accept):
-            return None
-        try:
-            accepted = await accept(
-                station_id=station_id,
-                media_ip=self._media_ip,
-                audio_port=audio_port,
-                video_port=video_port,
-                preview=bool(self._preview_incoming and self._preview_incoming()),
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.exception(
-                "[abb] media: failed to accept incoming call for door=%s "
-                "station=%s: %s",
-                self._door.name,
-                station_id,
-                err,
-            )
-            return None
+        accepted = await listener.accept_pending_call(
+            station_id=station_id,
+            media_ip=self._media_ip,
+            audio_port=audio_port,
+            video_port=video_port,
+            preview=bool(self._preview_incoming and self._preview_incoming()),
+        )
         if accepted is None:
-            return None
+            raise GatewayBusyError("ring ended during pickup; not dialing")
         self._accepted_incoming_call_id = accepted.call_id
         self._accepted_incoming_ack_received = accepted.ack_received
         self._previewing = not accepted.answered
@@ -1729,6 +1708,10 @@ class StreamSession:
         self._audio_send_key = None
         self._video_send_key = None
 
+        self._video_codec = "H264/90000"
+        self._video_fmtp = None
+        self._remote_audio_pt = 8
+        self._remote_video_pt = 102
         if self._call is not None:
             try:
                 # Scope the hangup to *our* call_id.  Another camera
@@ -1958,7 +1941,7 @@ class StreamSession:
                     None if self._talk_sender is not None else self._audio_transport,
                     (
                         self._endpoints.audio.rtp
-                        if self._endpoints.audio is not None
+                        if self._endpoints.audio and self._endpoints.audio.can_send
                         else None
                     ),
                     self._remote_audio_pt,
@@ -1968,7 +1951,7 @@ class StreamSession:
                     self._video_transport,
                     (
                         self._endpoints.video.rtp
-                        if self._endpoints.video is not None
+                        if self._endpoints.video and self._endpoints.video.can_send
                         else None
                     ),
                     self._remote_video_pt,

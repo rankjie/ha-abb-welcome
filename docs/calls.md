@@ -2,7 +2,8 @@
 
 ## Streaming
 
-ABB intercom media is exclusive, so live streams are gated.
+Starting a live view can place a call and occupy the station. Home Assistant
+therefore requires a streaming window.
 
 Manual stream:
 
@@ -13,6 +14,11 @@ Manual stream:
 
 Turning off `switch.<gateway>_streaming_enabled` immediately disarms streaming
 and closes active stream sessions.
+
+For a station with several cameras, use its primary camera to take a ring.
+Opening a sub-camera starts a surveillance call and selects that camera.
+If the station refuses the selection or does not confirm it within three
+seconds, HA closes that view to avoid showing the wrong camera.
 
 The switch exposes useful attributes:
 
@@ -35,7 +41,11 @@ data:
 an incoming ringing call.
 
 - **On**: an incoming ring arms streaming for that station. Opening the matching
-  camera from HomeKit can pick up the ringing call.
+  camera from HomeKit can pick up the ringing call. The window lasts up to
+  two minutes. It closes if the ring is withdrawn, released or expires.
+  If HA answers, the window stays open through pickup and closes when the
+  station hangs up. This prevents a reconnecting player from calling back
+  and occupying the gateway. A later ring or manual window is unaffected.
 - **Off**: an incoming ring force-disarms streaming. HA still reports the ring,
   but it refuses HomeKit/Scrypted pickup so phones and indoor stations can
   answer safely.
@@ -50,26 +60,26 @@ stations stop ringing and nobody else can pick up. With the **Ring preview**
 switch (`switch.<gateway>_ring_preview`) turned on, opening the camera only
 previews the ring, the way the ABB Welcome app does. It is off by default.
 
-- Video (and the visitor's audio, if the station sends it) arrives while every
-  other station keeps ringing and can still answer.
+- Other stations can still answer. The gateway decides which clients receive
+  video and whether any visitor audio arrives before pickup.
 - Talking answers the call: the live-stream microphone, `talk_start`,
   `talk_pcm16le`, `talk_tone` or `talk_audio_file`.
-- While previewing, the camera reports `previewing: true`, and
-  `talkback_ready: true` because talking can start at any time.
+- While previewing, the camera reports `previewing: true`. It reports
+  `talkback_ready: true` only when the station accepts return audio. A
+  microphone cannot pick up a video-only preview.
 - The camera's `preview_before_answer` attribute tells whether the switch is
   on.
 - The preview lasts as long as the ring, also when no viewer is left, so the
   stream can be reopened. If another station answers or the ring times out, the
   stream closes and the ring's streaming window ends.
 
-A preview can take the video away from other devices. On a system whose door
-station offers its camera at several sizes, the first device to answer a ring
-with a preview kept the 352x288 video for itself: the ABB Welcome app, which
-uses that size, stayed without a picture while Home Assistant previewed, and
-Home Assistant got video only at 1280x720 when the app was first
-([#52](https://github.com/rankjie/ha-abb-welcome/issues/52)). There is no fix
-on the Home Assistant side. If the app's picture matters more to you during a
-ring, leave the switch off.
+A preview can take video away from the Welcome app. On one installation,
+letting the app preview first and selecting 1280×720 in HA gave both a picture.
+Opening HA first still left the app without video at that setting. See
+[the test results](gateway-behavior.md#preview-order-and-video-size). To
+prioritize the app, keep automatic previews and live stills off. Remember
+that opening the camera with preview off **answers** the call. Turn off
+**Allow pickup** to keep HA from taking incoming calls altogether.
 
 The portal delivers a ring's screenshot about 30 s late, so until then the
 camera still shows the previous visitor. With the **Live still** switch

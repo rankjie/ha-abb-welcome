@@ -1,13 +1,11 @@
-"""Measure how many devices the gateway serves early media for one ring.
+"""Measure which test contacts receive media during one ring.
 
-The gateway relays a ringing station's audio and video to every device that
-answers with early media, up to a limit we cannot read from outside (#52).
 This probe registers extra contacts for the integration's own SIP account,
 waits for one ring, answers it from each contact in turn and counts the
-packets each one receives. The report shows where the gateway stops serving.
+packets each one receives. The result depends on the other clients, their
+answers and the order in which they preview (#52).
 
-The probe only answers with 183. It never accepts the call, so the indoor
-panel and the apps keep ringing.
+The probe only sends provisional answers. These can affect other previews.
 """
 
 from __future__ import annotations
@@ -25,10 +23,10 @@ from .sip_listener import (
     _append_audio_answer,
     _append_video_answer,
     _build_ssl_context,
-    _digest_response,
+    _can_accept_media,
     _offered_video_size,
-    _parse_challenge,
 )
+from .sip_transaction import digest_authorization, parse_sip_head, read_sip_head
 
 _LOGGER = get_redacting_logger(__name__)
 
@@ -223,9 +221,10 @@ class _Probe:
     async def start(self) -> None:
         owner = self.owner
         ssl_ctx = _build_ssl_context() if owner.transport == "tls" else None
-        reader, self._writer = await asyncio.open_connection(
-            owner.host, owner.port, ssl=ssl_ctx
-        )
+        async with asyncio.timeout(10):
+            reader, self._writer = await asyncio.open_connection(
+                owner.host, owner.port, ssl=ssl_ctx
+            )
         self._ip, self._port = self._writer.get_extra_info("sockname")[:2]
         self._tasks.append(asyncio.create_task(self._read(reader)))
         await self._register()
@@ -252,19 +251,9 @@ class _Probe:
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
         while True:
-            raw = await reader.readuntil(b"\r\n\r\n")
-            lines = raw.decode("utf-8", errors="replace").split("\r\n")
-            if not lines[0]:
-                continue
-            headers = [
-                (key.strip(), value.strip())
-                for key, _, value in (line.partition(":") for line in lines[1:])
-                if value
-            ]
-            frame = _Frame(lines[0], headers, b"")
-            length = int(frame.header("Content-Length") or frame.header("l") or 0)
-            if length:
-                frame.body = await reader.readexactly(length)
+            start, headers, length = parse_sip_head(await read_sip_head(reader))
+            body = await reader.readexactly(length) if length else b""
+            frame = _Frame(start, headers, body)
             if frame.status is not None:
                 self._responses.put_nowait(frame)
             else:
@@ -316,20 +305,20 @@ class _Probe:
                 f"User-Agent: {USER_AGENT}",
             ]
             if authorization:
-                headers.append(f"Authorization: {authorization}")
+                headers.append(authorization)
             self._send(f"REGISTER {uri} SIP/2.0", headers)
-            while True:
-                frame = await asyncio.wait_for(self._responses.get(), 10)
-                if frame.header("Call-ID") == call_id and frame.status >= 200:
-                    break
-            if frame.status == 401 and not authorization:
-                challenge = frame.header("WWW-Authenticate")
-                authorization = _digest_response(
-                    owner.username,
-                    owner.password,
-                    "REGISTER",
-                    uri,
-                    _parse_challenge(challenge[len("Digest"):].strip()),
+            async with asyncio.timeout(10):
+                while True:
+                    frame = await self._responses.get()
+                    if (
+                        frame.header("Call-ID") == call_id
+                        and frame.header("CSeq").split() == [str(cseq), "REGISTER"]
+                        and frame.status >= 200
+                    ):
+                        break
+            if frame.status in (401, 407) and not authorization:
+                authorization = digest_authorization(
+                    owner.username, owner.password, "REGISTER", uri, frame.status, frame.headers
                 )
                 continue
             if frame.status != 200:
@@ -352,10 +341,16 @@ class _Probe:
             self.owner.ring_seen(frame)
             self._tasks.append(asyncio.create_task(self._answer()))
         elif frame.method == "CANCEL":
+            if (
+                self.invite is None
+                or frame.header("Call-ID") != self.invite.header("Call-ID")
+                or frame.header("CSeq").split() != self.invite.header("CSeq").split()[:1] + ["CANCEL"]
+            ):
+                self._respond(frame, 481, "Call/Transaction Does Not Exist")
+                return
             self._respond(frame, 200, "OK")
-            if self.invite is not None:
-                self._respond(self.invite, 487, "Request Terminated")
             if not self.cancelled.is_set():
+                self._respond(self.invite, 487, "Request Terminated")
                 self.result.cancelled_after = (
                     time.monotonic() - self.owner.ring_started
                 )
@@ -369,11 +364,16 @@ class _Probe:
         await asyncio.sleep(
             FIRST_ANSWER_SECONDS + ANSWER_INTERVAL_SECONDS * (number - 1)
         )
+        if self.cancelled.is_set():
+            return
         try:
             offer = parse_sdp(
                 self.invite.body, custom_media_crypto=owner.custom_media_crypto
             )
-            medias = [desc.media for desc in offer.medias]
+            medias = [
+                desc.media if _can_accept_media(desc) else ""
+                for desc in offer.medias
+            ]
             answer = plan_answers(owner.test, medias, owner.probes)[number - 1]
             loop = asyncio.get_running_loop()
             ports = []
@@ -382,12 +382,18 @@ class _Probe:
                     ports.append(0)
                     continue
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                sock.bind((self._ip, 0))
-                counter = _Counter()
-                transport, _ = await loop.create_datagram_endpoint(
-                    lambda counter=counter: counter, sock=sock
-                )
+                try:
+                    sock.bind((self._ip, 0))
+                    counter = _Counter()
+                    transport, _ = await loop.create_datagram_endpoint(
+                        lambda counter=counter: counter, sock=sock
+                    )
+                except BaseException:
+                    sock.close()
+                    raise
                 self._transports.append(transport)
+                if self.cancelled.is_set():
+                    return
                 label = "audio" if desc.media == "audio" else (
                     _offered_video_size(desc) or "video"
                 )

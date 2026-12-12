@@ -11,9 +11,9 @@ gateway.
 
 By default it observes incoming calls without accepting them.  When a
 camera consumer opens the stream while a matching INVITE is pending, the
-media pipeline can ask this listener to answer that exact call with a
-``200 OK`` SDP answer, avoiding the busy/loopback problem caused by
-actively dialing the outdoor station while it is already calling us.
+media pipeline can ask this listener for early media with ``183 Session
+Progress``. Pickup sends ``200 OK`` on the same dialog, avoiding a second
+call to a station that is already ringing.
 ``CANCEL`` from the gateway (someone else picked up, or timeout) is
 acknowledged properly with ``200 OK`` + ``487 Request Terminated`` so
 the dialog closes without leaking transactions.
@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import re
 import ssl
 import time
@@ -46,11 +45,11 @@ from .message_diagnostics import MAX_MESSAGE_DIAGNOSTICS_SECONDS, redact_message
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 from .redaction import get_redacting_logger, sdp_for_log
+from .sip_transaction import dialog_request, digest_authorization, parse_sip_head, read_sip_head
 
 _LOGGER = get_redacting_logger(__name__)
 
-# REGISTER lifetime requested from the gateway.  We refresh at half this
-# value to leave headroom for jitter / retries.
+# Refresh one minute before the requested binding lifetime ends.
 DEFAULT_EXPIRES = 600
 REFRESH_MARGIN = 60
 
@@ -265,19 +264,6 @@ def _build_ssl_context() -> ssl.SSLContext:
     return context
 
 
-def _parse_headers(raw: bytes) -> tuple[str, list[tuple[str, str]]]:
-    text = raw.decode("utf-8", errors="replace")
-    lines = text.split("\r\n")
-    start_line = lines[0]
-    headers: list[tuple[str, str]] = []
-    for line in lines[1:]:
-        if ":" not in line:
-            continue
-        key, value = line.split(":", 1)
-        headers.append((key.strip(), value.strip()))
-    return start_line, headers
-
-
 def _header(headers: list[tuple[str, str]], name: str) -> str:
     wanted = name.lower()
     for key, value in headers:
@@ -293,7 +279,7 @@ def _all_headers(headers: list[tuple[str, str]], name: str) -> list[str]:
 
 def _user_from_uri(uri: str) -> str:
     """Extract the 'user' portion of a SIP URI inside <...> or bare."""
-    match = re.search(r"sip:([^@>;\s]+)@", uri)
+    match = re.search(r"sips?:([^@>;\s]+)@", uri, re.IGNORECASE)
     if match:
         return match.group(1)
     return ""
@@ -356,20 +342,25 @@ def _offered_video_size(desc: MediaDescription) -> str | None:
     return f"{width}x{height}" if width and height else None
 
 
+def _can_accept_media(desc: MediaDescription) -> bool:
+    if not desc.has_media_destination:
+        return False
+    if desc.media == "audio":
+        return desc.pcma_payload_type is not None
+    return desc.media == "video" and bool(desc.payload_types)
+
+
 def _answer_medias(
     offer: ParsedSdp, video_size: str
 ) -> tuple[MediaDescription | None, MediaDescription | None]:
     """Pick the audio line and the one video line to accept from an offer.
 
-    Gateways can offer the camera at several sizes, one video line each, and
-    seem to give each size only to the first device that accepts it: HA and
-    the vendor app on a phone, both taking the same line, got video only one
-    at a time (#52). A size that is not offered falls back to the first line.
+    Some gateways offer one video line per size. The order in which clients
+    preview can affect RTP delivery even at different sizes (#52).
     """
-    audio = next(
-        (m for m in offer.medias if m.media == "audio" and m.port > 0), None
-    )
-    videos = [m for m in offer.medias if m.media == "video" and m.port > 0]
+    usable = [m for m in offer.medias if _can_accept_media(m)]
+    audio = next((m for m in usable if m.media == "audio"), None)
+    videos = [m for m in usable if m.media == "video"]
     video = next(
         (
             m
@@ -408,6 +399,8 @@ def _build_answer_sdp(
     ]
 
     audio_desc, video_desc = _answer_medias(offer, video_size)
+    if audio_desc is None and video_desc is None:
+        raise ValueError("No compatible media in the incoming offer")
     for desc in offer.medias:
         if desc is audio_desc:
             _append_audio_answer(lines, desc, audio_port, local_send_keys)
@@ -427,19 +420,17 @@ def _append_audio_answer(
     port: int,
     local_send_keys: MediaEncryptionKeys | None,
 ) -> None:
-    payload = _preferred_payload(desc, ("PCMA/8000", "PCMU/8000"))
-    if payload is None:
-        return
-    pt, rtpmap, _fmtp, proto, rtcp_mux = payload
+    pt = desc.pcma_payload_type
+    assert pt is not None
     lines.extend(
         [
-            f"m=audio {port} {proto} {pt}",
-            f"a=rtpmap:{pt} {rtpmap or 'PCMA/8000'}",
+            f"m=audio {port} {desc.proto} {pt}",
+            f"a=rtpmap:{pt} PCMA/8000",
             "a=ptime:20",
-            "a=sendrecv",
+            f"a={desc.answer_direction}",
         ]
     )
-    if rtcp_mux:
+    if desc.rtcp_mux:
         lines.append("a=rtcp-mux")
     _append_abb_encryption_attributes(
         lines,
@@ -466,7 +457,7 @@ def _append_video_answer(
     )
     if fmtp:
         lines.append(f"a=fmtp:{pt} {fmtp}")
-    lines.append("a=sendrecv")
+    lines.append(f"a={desc.answer_direction}")
     if rtcp_mux:
         lines.append("a=rtcp-mux")
     _append_abb_encryption_attributes(
@@ -516,47 +507,6 @@ def _append_abb_encryption_attributes(
     )
 
 
-def _parse_challenge(value: str) -> dict[str, str]:
-    params: dict[str, str] = {}
-    for match in re.finditer(r'(\w+)\s*=\s*"?([^",]+)"?', value):
-        params[match.group(1)] = match.group(2)
-    return params
-
-
-def _digest_response(
-    username: str,
-    password: str,
-    method: str,
-    uri: str,
-    challenge: dict[str, str],
-) -> str:
-    realm = challenge["realm"]
-    nonce = challenge["nonce"]
-    qop = challenge.get("qop", "auth")
-    opaque = challenge.get("opaque", "")
-    ha1 = hashlib.md5(f"{username}:{realm}:{password}".encode()).hexdigest()
-    ha2 = hashlib.md5(f"{method}:{uri}".encode()).hexdigest()
-    nc = "00000001"
-    cnonce = uuid.uuid4().hex[:8]
-    response = hashlib.md5(
-        f"{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}".encode()
-    ).hexdigest()
-    parts = [
-        f'Digest username="{username}"',
-        f'realm="{realm}"',
-        f'nonce="{nonce}"',
-        f'uri="{uri}"',
-        f'response="{response}"',
-        "algorithm=MD5",
-        f'cnonce="{cnonce}"',
-        f"qop={qop}",
-        f"nc={nc}",
-    ]
-    if opaque:
-        parts.append(f'opaque="{opaque}"')
-    return ", ".join(parts)
-
-
 # ---------------------------------------------------------------------------
 # Listener.
 # ---------------------------------------------------------------------------
@@ -581,6 +531,7 @@ class SipListener:
         port: int = 5061,
         transport: str = "tls",
         on_ring: RingCallback | None = None,
+        on_ring_end: Callable[[str, str], None] | None = None,
         on_state_change: Callable[[str], None] | None = None,
         on_frame: FrameCallback | None = None,
         on_message: MessageCallback | None = None,
@@ -597,6 +548,8 @@ class SipListener:
         self.port = port
         self.transport = transport
         self._on_ring = on_ring
+        self._on_ring_end = on_ring_end
+        self._ring_timers: dict[str, asyncio.Task[None]] = {}
         self._on_state_change = on_state_change
         self._on_frame = on_frame
         self._on_message = on_message
@@ -634,22 +587,20 @@ class SipListener:
         """Return the current high-level listener state."""
         return self._state
 
-    def _has_matching_pending_invite(
-        self, station_id: str, *, allow_single_fallback: bool
-    ) -> bool:
+    def _pending_invite(self, station_id: str) -> "_SipFrame | None":
+        """Only an untargeted request can take the sole outstanding ring."""
         station_id = str(station_id or "").strip()
-        if not station_id and not allow_single_fallback:
-            return False
         now = time.time()
-        pending = 0
         for call_id, frame in list(self._open_invites.items()):
             if now - self._invite_received_at(frame) > _RING_WINDOW_SECONDS:
                 self._open_invites.pop(call_id, None)
+                self._end_ring(call_id, "expired")
                 continue
-            pending += 1
             if station_id and self._frame_station_id(frame) == station_id:
-                return True
-        return allow_single_fallback and pending == 1
+                return frame
+        if not station_id and len(self._open_invites) == 1:
+            return next(iter(self._open_invites.values()))
+        return None
 
     @property
     def has_calls_in_progress(self) -> bool:
@@ -674,15 +625,11 @@ class SipListener:
 
     def pending_call_for_station(self, station_id: str) -> bool:
         """Return whether an unanswered INVITE is pending for this station."""
-        return self._has_matching_pending_invite(
-            station_id, allow_single_fallback=True
-        )
+        return self._pending_invite(station_id) is not None
 
     def has_pending_call_for_station(self, station_id: str) -> bool:
         """Return whether an unanswered INVITE explicitly matches this station."""
-        return self._has_matching_pending_invite(
-            station_id, allow_single_fallback=False
-        )
+        return bool(str(station_id or "").strip()) and self.pending_call_for_station(station_id)
 
     def is_station_ringing_unanswered(self, station_id: str) -> bool:
         """Return whether this station rings and nobody has answered it yet.
@@ -720,7 +667,7 @@ class SipListener:
         async with self._dialog_lock:
             if self._writer is None or self._writer.is_closing():
                 return None
-            frame = self._pop_pending_invite(station_id)
+            frame = self._pending_invite(station_id)
             if frame is None:
                 return None
 
@@ -770,23 +717,20 @@ class SipListener:
                     media.crypto_has_session_params,
                     media.abb_encrypt,
                 )
-            offered_media = [
-                media
-                for media in offer.medias
-                if media.media in ("audio", "video") and media.port > 0
-            ]
+            video_size = self.ring_video_size
+            audio_desc, video_desc = _answer_medias(offer, video_size)
+            selected = [m for m in (audio_desc, video_desc) if m is not None]
             directional_crypto = (
                 self.custom_media_crypto
-                and bool(offered_media)
+                and bool(selected)
                 and all(
                     media.abb_encrypt and media.crypto_tag is not None
-                    for media in offered_media
+                    for media in selected
                 )
             )
             local_send_keys = (
                 generate_media_encryption_keys() if directional_crypto else None
             )
-            video_size = self.ring_video_size
             answer = _build_answer_sdp(
                 offer,
                 username=self.username,
@@ -796,7 +740,6 @@ class SipListener:
                 local_send_keys=local_send_keys,
                 video_size=video_size,
             )
-            audio_desc, video_desc = _answer_medias(offer, video_size)
             _LOGGER.info(
                 "[abb] listener: accepting video %s (requested %s, offered %s)",
                 _offered_video_size(video_desc) if video_desc else "none",
@@ -811,7 +754,7 @@ class SipListener:
             # other offered sizes.
             negotiated = ParsedSdp(
                 session_ip=offer.session_ip,
-                medias=[m for m in (audio_desc, video_desc) if m is not None],
+                medias=selected,
                 crypto_attribute_count=offer.crypto_attribute_count,
             )
             _LOGGER.debug("[abb] listener: SDP offer: %s", sdp_for_log(frame.body))
@@ -844,7 +787,7 @@ class SipListener:
                 audio_local_port=audio_port,
                 video_local_port=video_port,
                 local_send_keys=local_send_keys,
-                answered=not preview,
+                answered=False,
             )
             answer_headers = [
                 f"Contact: {local_contact}",
@@ -862,19 +805,32 @@ class SipListener:
                 answer_body=answer,
             )
             self._ended_dialog_reasons.pop(call_id, None)
+            self._open_invites.pop(call_id)
             self._accepted_dialogs[call_id] = dialog
             # The vendor app is in early media (183 with SDP) before it sends
             # the 200 OK. A gateway that got only the 200 OK acknowledged it
             # but bridged no audio and left the indoor station ringing (#40).
-            await self._respond(
-                self._writer,
-                frame,
-                183,
-                "Session Progress",
-                to_tag=local_tag,
-                extra_headers=answer_headers,
-                body=answer,
-            )
+            try:
+                await self._respond(
+                    self._writer,
+                    frame,
+                    183,
+                    "Session Progress",
+                    to_tag=local_tag,
+                    extra_headers=answer_headers,
+                    body=answer,
+                )
+            except asyncio.CancelledError:
+                if not dialog.ended_event.is_set():
+                    await self._release_preview(dialog, "local_release")
+                raise
+            except OSError:
+                self._end_ring(call_id, "disconnected")
+                self._finish_accepted_dialog(call_id, "listener_disconnected")
+                raise
+            # The reader can receive CANCEL while the 183 is draining.
+            if dialog.ended_event.is_set():
+                return None
             if preview:
                 _LOGGER.info(
                     "[abb] Previewing incoming call station=%s call_id=%s "
@@ -885,47 +841,47 @@ class SipListener:
                     video_port,
                 )
                 return accepted
-            await self._send_answer(dialog)
-            _LOGGER.info(
-                "[abb] Accepted incoming call station=%s call_id=%s "
-                "audio_port=%d video_port=%d",
-                station_id,
-                call_id,
-                audio_port,
-                video_port,
-            )
-        return accepted if await self._wait_for_ack(dialog) else None
+        return accepted if await self.answer_previewed_call(call_id) else None
 
     async def answer_previewed_call(self, call_id: str) -> bool:
         """Pick up a previewed call; False when it already ended."""
-        async with self._dialog_lock:
-            dialog = self._accepted_dialogs.get(call_id)
-            if dialog is None or self._writer is None or self._writer.is_closing():
-                return False
-            if dialog.call.answered:
-                return True
-            await self._send_answer(dialog)
-            dialog.call.answered = True
-            _LOGGER.info("[abb] Answered previewed incoming call call_id=%s", call_id)
-        return await self._wait_for_ack(dialog)
-
-    async def _send_answer(self, dialog: _AcceptedDialog) -> None:
-        await self._respond(
-            self._writer,
-            dialog.invite,
-            200,
-            "OK",
-            to_tag=dialog.call.local_tag,
-            extra_headers=dialog.answer_headers,
-            body=dialog.answer_body,
-        )
+        dialog = None
+        try:
+            async with self._dialog_lock:
+                dialog = self._accepted_dialogs.get(call_id)
+                if dialog is None or self._writer is None or self._writer.is_closing():
+                    return False
+                if dialog.call.answered:
+                    return True
+                # CANCEL cannot undo a 200 that is already on the wire.
+                dialog.call.answered = True
+                await self._respond(
+                    self._writer, dialog.invite, 200, "OK",
+                    to_tag=dialog.call.local_tag,
+                    extra_headers=dialog.answer_headers,
+                    body=dialog.answer_body,
+                )
+                self._end_ring(call_id, "answered")
+                _LOGGER.info("[abb] Answered incoming call call_id=%s", call_id)
+            return await self._wait_for_ack(dialog)
+        except asyncio.CancelledError:
+            if dialog is not None:
+                # The media session may not have received the call ID yet.
+                self._end_ring(call_id, "answered")
+                await self.hangup_accepted_call(call_id)
+            raise
+        except OSError:
+            self._end_ring(call_id, "disconnected")
+            self._finish_accepted_dialog(call_id, "listener_disconnected")
+            raise
 
     async def _wait_for_ack(self, dialog: _AcceptedDialog) -> bool:
         """Wait briefly for the ACK; False when the call ended meanwhile."""
         call = dialog.call
         try:
             await asyncio.wait_for(dialog.ack_event.wait(), timeout=3.0)
-            _LOGGER.info("[abb] Incoming call ACK received call_id=%s", call.call_id)
+            if dialog.ack_received:
+                _LOGGER.info("[abb] Incoming call ACK received call_id=%s", call.call_id)
         except asyncio.TimeoutError:
             _LOGGER.warning(
                 "[abb] Incoming call ACK not received within timeout call_id=%s; "
@@ -950,6 +906,15 @@ class SipListener:
         await dialog.ended_event.wait()
         return dialog.end_reason or "ended"
 
+    async def _release_preview(self, dialog: _AcceptedDialog, reason: str) -> None:
+        # A 4xx closes only this branch. A 6xx declines for everyone.
+        self._finish_accepted_dialog(dialog.call.call_id, reason)
+        if self._writer is not None and not self._writer.is_closing():
+            await self._respond(
+                self._writer, dialog.invite, 480, "Temporarily Unavailable",
+                to_tag=dialog.call.local_tag,
+            )
+
     async def hangup_accepted_call(self, call_id: str) -> None:
         """End an incoming call this listener accepted or is previewing."""
         async with self._dialog_lock:
@@ -958,20 +923,14 @@ class SipListener:
                 return
             call = dialog.call
             if not call.answered:
-                # An unanswered INVITE has no dialog to BYE. A 4xx ends only
-                # this branch, so the other stations keep ringing; a 6xx would
-                # decline the call for everyone.
-                await self._respond(
-                    self._writer,
-                    dialog.invite,
-                    480,
-                    "Temporarily Unavailable",
-                    to_tag=call.local_tag,
-                )
-                self._finish_accepted_dialog(call_id, "local_release")
+                await self._release_preview(dialog, "local_release")
                 _LOGGER.info("[abb] Released previewed incoming call %s", call_id)
                 return
-            target = call.remote_contact or call.caller_uri
+            target, routes = dialog_request(
+                call.remote_contact or call.caller_uri,
+                _all_headers(dialog.invite.headers, "Record-Route"),
+                incoming=True,
+            )
             branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
             cseq = self._dialog_cseq
             self._dialog_cseq += 1
@@ -985,11 +944,12 @@ class SipListener:
                 f"To: {call.from_header}",
                 f"Call-ID: {call.call_id}",
                 f"CSeq: {cseq} BYE",
+                *routes,
                 f"Contact: {call.local_contact}",
                 f"User-Agent: {USER_AGENT}",
             ]
-            await self._send_request(self._writer, "BYE", target, headers, "")
             self._finish_accepted_dialog(call_id, "local_bye")
+            await self._send_request(self._writer, "BYE", target, headers, "")
             _LOGGER.info("[abb] Sent BYE for accepted incoming call %s", call_id)
 
     def start(self, hass: "HomeAssistant" | None = None) -> None:
@@ -1023,25 +983,11 @@ class SipListener:
         """
         self._message_diagnostics_until = 0.0
         self._stop_event.set()
-        if self._writer is not None and self._state == "registered":
-            try:
-                await asyncio.wait_for(self._deregister(), timeout=2.0)
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug("[abb] deregister on stop failed: %s", err)
-        if self._writer is not None:
-            try:
-                self._writer.close()
-                await self._writer.wait_closed()
-            except (OSError, ssl.SSLError):
-                pass
-            self._writer = None
-        for call_id in list(self._accepted_dialogs):
-            self._finish_accepted_dialog(call_id, "listener_stopped")
         if self._task is not None:
             self._task.cancel()
             try:
                 await self._task
-            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            except asyncio.CancelledError:
                 pass
             self._task = None
         self._set_state("stopped")
@@ -1068,6 +1014,8 @@ class SipListener:
             except asyncio.CancelledError:
                 raise
             except Exception as err:  # noqa: BLE001
+                if self._state == "registered":
+                    attempt = 0
                 self._set_state("disconnected")
                 delay = RECONNECT_BACKOFF[min(attempt, len(RECONNECT_BACKOFF) - 1)]
                 label, code = _listener_error_label(err)
@@ -1088,9 +1036,10 @@ class SipListener:
 
     async def _connect_register_and_read(self) -> None:
         ssl_ctx = _build_ssl_context() if self.transport == "tls" else None
-        reader, writer = await asyncio.open_connection(
-            self.host, self.port, ssl=ssl_ctx
-        )
+        async with asyncio.timeout(REGISTER_RESPONSE_TIMEOUT):
+            reader, writer = await asyncio.open_connection(
+                self.host, self.port, ssl=ssl_ctx
+            )
         self._reader = reader
         self._writer = writer
         try:
@@ -1109,14 +1058,10 @@ class SipListener:
             next_refresh = asyncio.get_running_loop().time() + refresh_in
 
             while not self._stop_event.is_set():
-                # Read next frame, but wake up to refresh REGISTER on time.
-                now = asyncio.get_running_loop().time()
-                timeout = max(1.0, next_refresh - now)
-                try:
-                    frame = await asyncio.wait_for(
-                        self._read_frame(reader), timeout=timeout
-                    )
-                except asyncio.TimeoutError:
+                # Only interrupt the wait for headers. Once the header has
+                # been consumed its body belongs to this frame, even when a
+                # REGISTER refresh falls between two TCP segments.
+                if asyncio.get_running_loop().time() >= next_refresh:
                     cseq = await self._do_register(
                         reader, writer, local_ip, local_port, cseq + 1, DEFAULT_EXPIRES
                     )
@@ -1124,18 +1069,38 @@ class SipListener:
                     next_refresh = asyncio.get_running_loop().time() + refresh_in
                     continue
 
+                try:
+                    async with asyncio.timeout_at(next_refresh):
+                        head = await read_sip_head(reader)
+                except TimeoutError:
+                    continue
+                frame = await self._read_frame(reader, head=head)
                 await self._dispatch(frame, writer, local_ip, local_port)
         finally:
+            stopping = self._stop_event.is_set()
+            if stopping and self._state == "registered":
+                # This task owns the only reader. A second reader in stop()
+                # would race the idle read for the deregistration challenge.
+                try:
+                    async with asyncio.timeout(2):
+                        await self._deregister()
+                except (OSError, EOFError, RuntimeError, asyncio.LimitOverrunError) as err:
+                    _LOGGER.debug("[abb] deregister on stop failed: %s", err)
             self._reader = None
             self._writer = None
             # Rings of the lost connection can no longer be answered, and their
             # CANCEL may never arrive: keeping them would report a stale ring.
             self._open_invites.clear()
+            for call_id in list(self._ring_timers):
+                self._end_ring(call_id, "disconnected")
             for call_id in list(self._accepted_dialogs):
-                self._finish_accepted_dialog(call_id, "listener_disconnected")
+                self._finish_accepted_dialog(
+                    call_id, "listener_stopped" if stopping else "listener_disconnected"
+                )
             try:
                 writer.close()
-                await writer.wait_closed()
+                async with asyncio.timeout(2):
+                    await writer.wait_closed()
             except (OSError, ssl.SSLError):
                 pass
 
@@ -1180,24 +1145,18 @@ class SipListener:
         frame = await self._read_register_response(
             reader, call_id, cseq, writer, local_ip, local_port
         )
-        if frame.status_code == 401:
-            challenge = _header(frame.headers, "WWW-Authenticate")
-            if not challenge.lower().startswith("digest"):
-                raise RuntimeError(
-                    f"REGISTER 401 without Digest challenge: {challenge!r}"
-                )
-            params = _parse_challenge(challenge[len("Digest") :].strip())
-            cseq += 1
-            auth = _digest_response(
-                self.username, self.password, "REGISTER", reg_uri, params
+        if frame.status_code in (401, 407):
+            auth = digest_authorization(
+                self.username, self.password, "REGISTER", reg_uri, frame.status_code, frame.headers
             )
+            cseq += 1
             new_branch = "z9hG4bK-" + uuid.uuid4().hex[:12]
             base_headers[0] = (
                 f"Via: SIP/2.0/{transport} {local_ip}:{local_port};"
                 f"branch={new_branch};rport"
             )
             base_headers[5] = f"CSeq: {cseq} REGISTER"
-            base_headers.append(f"Authorization: {auth}")
+            base_headers.append(auth)
             await self._send_request(writer, "REGISTER", reg_uri, base_headers, "")
             frame = await self._read_register_response(
                 reader, call_id, cseq, writer, local_ip, local_port
@@ -1315,28 +1274,28 @@ class SipListener:
         elif method == "CANCEL":
             # 200 OK to the CANCEL itself, then 487 Request Terminated to the
             # original INVITE so the gateway closes the transaction cleanly.
-            await self._respond(writer, frame, 200, "OK")
             call_id = _header(frame.headers, "Call-ID")
-            invite = self._open_invites.pop(call_id, None)
+            invite = self._open_invites.get(call_id)
             previewed = self._accepted_dialogs.get(call_id)
+            original = invite or (previewed.invite if previewed else None)
+            if original is None or _header(frame.headers, "CSeq").split() != [
+                str(_cseq_number(_header(original.headers, "CSeq"))), "CANCEL"
+            ]:
+                await self._respond(writer, frame, 481, "Call/Transaction Does Not Exist")
+                return
+            # Retire the pending invitation before the first drain so that
+            # a concurrent camera open cannot pick up a cancelled call.
+            tag = previewed.call.local_tag if previewed else uuid.uuid4().hex[:8]
             if invite is not None:
-                await self._respond(
-                    writer, invite, 487, "Request Terminated", with_to_tag=True
-                )
+                self._open_invites.pop(call_id, None)
+                self._end_ring(call_id, "cancelled")
             elif previewed is not None and not previewed.call.answered:
-                # The ring ended while we previewed it: someone else picked
-                # up, or nobody did.
-                await self._respond(
-                    writer,
-                    previewed.invite,
-                    487,
-                    "Request Terminated",
-                    to_tag=previewed.call.local_tag,
-                )
                 self._finish_accepted_dialog(call_id, "remote_cancel")
-                _LOGGER.info("[abb] Previewed incoming call cancelled %s", call_id)
             else:
-                _LOGGER.info("[abb] CANCEL for non-pending call_id=%s", call_id)
+                await self._respond(writer, frame, 200, "OK", to_tag=tag)
+                return
+            await self._respond(writer, frame, 200, "OK", to_tag=tag)
+            await self._respond(writer, original, 487, "Request Terminated", to_tag=tag)
         elif method == "BYE":
             self._finish_accepted_dialog(
                 _header(frame.headers, "Call-ID"), "remote_bye"
@@ -1344,7 +1303,9 @@ class SipListener:
             await self._respond(writer, frame, 200, "OK")
         elif method == "ACK":
             dialog = self._accepted_dialogs.get(_header(frame.headers, "Call-ID"))
-            if dialog is not None:
+            if dialog is not None and _header(frame.headers, "CSeq").split() == [
+                str(dialog.call.invite_cseq), "ACK"
+            ]:
                 dialog.ack_received = True
                 dialog.call.ack_received = True
                 dialog.ack_event.set()
@@ -1366,13 +1327,35 @@ class SipListener:
         local_ip: str,
         local_port: int,
     ) -> None:
+        call_id = _header(frame.headers, "Call-ID")
+        dialog = self._accepted_dialogs.get(call_id)
+        if dialog is not None:
+            if _header(frame.headers, "CSeq").split() != [str(dialog.call.invite_cseq), "INVITE"]:
+                # This is a renegotiation. Keep the existing media and avoid
+                # publishing a second doorbell press for the same dialog.
+                await self._respond(
+                    writer, frame, 488, "Not Acceptable Here", to_tag=dialog.call.local_tag
+                )
+                return
+            await self._respond(
+                writer, frame,
+                200 if dialog.call.answered else 183,
+                "OK" if dialog.call.answered else "Session Progress",
+                to_tag=dialog.call.local_tag,
+                extra_headers=dialog.answer_headers,
+                body=dialog.answer_body,
+            )
+            return
+        if call_id in self._open_invites:
+            await self._respond(writer, frame, 100, "Trying")
+            return
         from_header = _header(frame.headers, "From")
         caller_uri = re.search(r"<([^>]+)>", from_header)
         caller = caller_uri.group(1) if caller_uri else from_header
         call = IncomingCall(
             caller_uri=caller,
             caller_user=_user_from_uri(caller),
-            call_id=_header(frame.headers, "Call-ID"),
+            call_id=call_id,
             from_header=from_header,
             to_header=_header(frame.headers, "To"),
             via_header=_header(frame.headers, "Via"),
@@ -1388,6 +1371,7 @@ class SipListener:
 
         # Remember the INVITE so we can issue 487 if a CANCEL arrives later.
         self._open_invites[call.call_id] = frame
+        self._ring_timers[call_id] = asyncio.create_task(self._expire_ring(call_id))
 
         # 100 Trying is purely informational — it acknowledges receipt over
         # an unreliable transport and doesn't claim or reject the call.
@@ -1411,7 +1395,6 @@ class SipListener:
         code: int,
         reason: str,
         *,
-        with_to_tag: bool = False,
         to_tag: str | None = None,
         extra_headers: list[str] | None = None,
         body: str = "",
@@ -1434,7 +1417,7 @@ class SipListener:
         lines.append(f"From: {from_value}")
         out_headers.append(("From", from_value))
         to_value = _header(frame.headers, "To")
-        if (with_to_tag or to_tag) and ";tag=" not in to_value:
+        if code != 100 and ";tag=" not in to_value.lower():
             to_value = f"{to_value};tag={to_tag or uuid.uuid4().hex[:8]}"
         lines.append(f"To: {to_value}")
         out_headers.append(("To", to_value))
@@ -1459,7 +1442,8 @@ class SipListener:
         lines.append(body)
         wire = "\r\n".join(lines).encode("utf-8")
         writer.write(wire)
-        await writer.drain()
+        async with asyncio.timeout(REGISTER_RESPONSE_TIMEOUT):
+            await writer.drain()
         self._emit_frame(
             "out",
             _SipFrame(
@@ -1485,22 +1469,28 @@ class SipListener:
             return _user_from_uri(frame.start_line.split(" ", 2)[1])
         return ""
 
-    def _pop_pending_invite(self, station_id: str) -> "_SipFrame | None":
-        station_id = str(station_id or "").strip()
-        now = time.time()
-        fallback: _SipFrame | None = None
-        for call_id, frame in list(self._open_invites.items()):
-            if now - self._invite_received_at(frame) > _RING_WINDOW_SECONDS:
-                self._open_invites.pop(call_id, None)
-                continue
-            if self._frame_station_id(frame) == station_id:
-                return self._open_invites.pop(call_id)
-            if fallback is None:
-                fallback = frame
-        if fallback is not None and len(self._open_invites) == 1:
-            call_id = _header(fallback.headers, "Call-ID")
-            return self._open_invites.pop(call_id, None)
-        return None
+    async def _expire_ring(self, call_id: str) -> None:
+        """Bound a ringing branch even if the gateway never sends CANCEL."""
+        await asyncio.sleep(_RING_WINDOW_SECONDS)
+        async with self._dialog_lock:
+            self._open_invites.pop(call_id, None)
+            self._end_ring(call_id, "expired")
+            dialog = self._accepted_dialogs.get(call_id)
+            if dialog and not dialog.call.answered:
+                try:
+                    await self._release_preview(dialog, "expired")
+                except OSError as err:
+                    _LOGGER.warning("[abb] Could not release expired preview: %s", err)
+
+    def _end_ring(self, call_id: str, status: str) -> None:
+        """Report how our ringing branch ended, once, independently of media."""
+        timer = self._ring_timers.pop(call_id, None)
+        if timer is None:
+            return
+        if timer is not asyncio.current_task():
+            timer.cancel()
+        if self._on_ring_end is not None:
+            self._on_ring_end(call_id, status)
 
     def _finish_accepted_dialog(self, call_id: str, reason: str) -> None:
         dialog = self._accepted_dialogs.pop(call_id, None)
@@ -1511,6 +1501,9 @@ class SipListener:
             return
         dialog.end_reason = reason
         dialog.ended_event.set()
+        dialog.ack_event.set()
+        if not dialog.call.answered:
+            self._end_ring(call_id, "released" if reason == "local_release" else "cancelled")
 
     async def _send_request(
         self,
@@ -1530,7 +1523,8 @@ class SipListener:
         ]
         wire = "\r\n".join(lines).encode("utf-8")
         writer.write(wire)
-        await writer.drain()
+        async with asyncio.timeout(REGISTER_RESPONSE_TIMEOUT):
+            await writer.drain()
         # Build a parsed view so on_frame sees a uniform structure.
         parsed_headers: list[tuple[str, str]] = []
         for line in headers:
@@ -1551,14 +1545,15 @@ class SipListener:
 
     # ----- Frame reader -----
 
-    async def _read_frame(self, reader: asyncio.StreamReader) -> "_SipFrame":
-        head = await reader.readuntil(b"\r\n\r\n")
-        start_line, headers = _parse_headers(head[:-4])
-        cl_match = re.search(rb"Content-Length:\s*(\d+)", head, re.IGNORECASE)
+    async def _read_frame(
+        self, reader: asyncio.StreamReader, *, head: bytes | None = None
+    ) -> "_SipFrame":
+        if head is None:
+            head = await read_sip_head(reader)
+        start_line, headers, length = parse_sip_head(head)
         body = b""
-        if cl_match:
-            length = int(cl_match.group(1))
-            if length > 0:
+        if length:
+            async with asyncio.timeout(REGISTER_RESPONSE_TIMEOUT):
                 body = await reader.readexactly(length)
         frame = _SipFrame(
             start_line=start_line, headers=headers, body=body, raw=head + body
@@ -1581,7 +1576,8 @@ class SipListener:
         while True:
             frame = await self._read_frame(reader)
             if not frame.is_response:
-                await self._dispatch(frame, writer, local_ip, local_port)
+                if not self._stop_event.is_set():
+                    await self._dispatch(frame, writer, local_ip, local_port)
                 continue
             self._emit_frame("in", frame)
             if _header(frame.headers, "Call-ID") != call_id:

@@ -1,7 +1,7 @@
 """Hybrid SIP client for ABB Welcome door unlock.
 
-- First outdoor station keeps the fast TCP MESSAGE path.
-- Other stations use the MRANGE invite-then-unlock flow.
+Plain MESSAGE uses TCP on web-admin gateways and SIP-TLS on app-managed
+panels, including when a ring occupies the only call slot.
 
 This module also tolerates old config-entry door payloads where every door
 stored the first station address and encoded the real target in a `b:<station>`
@@ -10,7 +10,6 @@ body.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import socket
 import ssl
@@ -21,6 +20,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .redaction import get_redacting_logger
+from .sip_transaction import (
+    dialog_request,
+    digest_authorization,
+    invite_followup_headers,
+    parse_sip_head,
+)
 
 _LOGGER = get_redacting_logger(__name__)
 
@@ -101,6 +106,10 @@ class SipFrame:
                 return value
         return ""
 
+    @property
+    def record_routes(self) -> tuple[str, ...]:
+        return tuple(v for k, v in self.headers if k.lower() == "record-route")
+
 
 @dataclass
 class InviteSession:
@@ -113,7 +122,7 @@ class InviteSession:
     local_tag: str
     local_contact: str
     invite_cseq: int
-    invite_branch: str
+    invite_headers: list[str] = field(repr=False)
     remote_to: str
     established: bool = False
     remote_contact: str = ""
@@ -121,6 +130,10 @@ class InviteSession:
     video_sock: socket.socket | None = None
     # Highest CSeq this side used in the dialog after the INVITE.
     last_cseq: int = 0
+    record_routes: tuple[str, ...] = field(default=(), repr=False)
+
+    def dialog_request(self) -> tuple[str, list[str]]:
+        return dialog_request(self.remote_contact or self.request_uri, self.record_routes)
 
     def close_media(self) -> None:
         for media_sock in (self.audio_sock, self.video_sock):
@@ -138,42 +151,48 @@ class SipStream:
     def __init__(self, sock: socket.socket) -> None:
         self.sock = sock
         self.leftover = b""
+        self.early_invite: InviteSession | None = None
 
-    def recv_frame(self) -> SipFrame:
+    def _recv_chunk(self, deadline: float | None) -> bytes:
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Timed out reading SIP response")
+            self.sock.settimeout(remaining)
+        chunk = self.sock.recv(4096)
+        if not chunk:
+            raise ConnectionError("socket closed while reading SIP frame")
+        return chunk
+
+    def recv_frame(self, deadline: float | None = None) -> SipFrame:
         buf = self.leftover
-        while b"\r\n\r\n" not in buf:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("socket closed while reading SIP headers")
-            buf += chunk
+        while True:
+            buf = buf.lstrip(b"\r\n")
+            header_bytes, sep, rest = buf.partition(b"\r\n\r\n")
+            if sep:
+                break
+            buf += self._recv_chunk(deadline)
 
-        sep = buf.find(b"\r\n\r\n")
-        header_bytes = buf[:sep]
-        rest = buf[sep + 4 :]
-
-        content_length = 0
-        match = re.search(rb"Content-Length:\s*(\d+)", header_bytes, re.IGNORECASE)
-        if match:
-            content_length = int(match.group(1))
-
+        start_line, headers, content_length = parse_sip_head(header_bytes)
         while len(rest) < content_length:
-            chunk = self.sock.recv(4096)
-            if not chunk:
-                raise ConnectionError("socket closed while reading SIP body")
-            rest += chunk
+            rest += self._recv_chunk(deadline)
 
         body = rest[:content_length]
         self.leftover = rest[content_length:]
 
-        header_lines = header_bytes.decode("utf-8", errors="replace").split("\r\n")
-        start_line = header_lines[0]
-        headers: list[tuple[str, str]] = []
-        for line in header_lines[1:]:
-            if ":" not in line:
-                continue
-            key, value = line.split(":", 1)
-            headers.append((key.strip(), value.strip()))
-        return SipFrame(start_line=start_line, headers=headers, body=body)
+        frame = SipFrame(start_line=start_line, headers=headers, body=body)
+        # A short unlock can send MESSAGE/INFO after 183. The final INVITE
+        # response then arrives on the same connection as the command reply.
+        early = self.early_invite
+        if (
+            early is not None
+            and (frame.status_code() or 0) >= 200
+            and frame.header("Call-ID") == early.call_id
+            and frame.header("CSeq").split() == [str(early.invite_cseq), "INVITE"]
+        ):
+            self.early_invite = None
+            _ack_invite(self, early, frame)
+        return frame
 
     def recv_response(
         self,
@@ -181,18 +200,29 @@ class SipStream:
         call_id: str,
         cseq_number: int,
         cseq_method: str,
+        deadline: float | None = None,
+        final_only: bool = False,
     ) -> SipFrame:
         """Return the next response for one exact outbound transaction."""
-        while True:
-            frame = self.recv_frame()
-            if not frame.is_response():
-                continue
-            if frame.header("Call-ID") != call_id:
-                continue
-            cseq = frame.header("CSeq").split()
-            if cseq != [str(cseq_number), cseq_method.upper()]:
-                continue
-            return frame
+        timeout = self.sock.gettimeout()
+        if deadline is None and timeout is not None:
+            deadline = time.monotonic() + timeout
+        try:
+            while True:
+                frame = self.recv_frame(deadline)
+                if not frame.is_response():
+                    if frame.start_line.split(" ", 1)[0] in ("BYE", "OPTIONS", "MESSAGE", "NOTIFY"):
+                        _send_sip_response(self.sock, frame)
+                    continue
+                if frame.header("Call-ID") != call_id:
+                    continue
+                if frame.header("CSeq").split() != [str(cseq_number), cseq_method.upper()]:
+                    continue
+                if final_only and (frame.status_code() or 0) < 200:
+                    continue
+                return frame
+        finally:
+            self.sock.settimeout(timeout)
 
     def recv_final_response(
         self,
@@ -202,14 +232,12 @@ class SipStream:
         cseq_method: str,
     ) -> SipFrame:
         """Return the final response for one exact outbound transaction."""
-        while True:
-            frame = self.recv_response(
-                call_id=call_id,
-                cseq_number=cseq_number,
-                cseq_method=cseq_method,
-            )
-            if (frame.status_code() or 0) // 100 != 1:
-                return frame
+        return self.recv_response(
+            call_id=call_id,
+            cseq_number=cseq_number,
+            cseq_method=cseq_method,
+            final_only=True,
+        )
 
 
 def _sip_request(method: str, uri: str, headers: list[str], body: str = "") -> bytes:
@@ -270,41 +298,6 @@ def _parse_contact_uri(value: str) -> str:
     return value.strip()
 
 
-def _digest_auth(
-    username: str,
-    password: str,
-    method: str,
-    uri: str,
-    challenge_str: str,
-    header_name: str,
-) -> str:
-    params = {}
-    for match in re.finditer(r'(\w+)="?([^",$]+)"?', challenge_str):
-        params[match.group(1)] = match.group(2)
-
-    realm = params["realm"]
-    nonce = params["nonce"]
-    qop = params.get("qop", "auth")
-    opaque = params.get("opaque", "")
-
-    ha1 = hashlib.md5(f"{username}:{realm}:{password}".encode()).hexdigest()
-    ha2 = hashlib.md5(f"{method}:{uri}".encode()).hexdigest()
-    nc = "00000001"
-    cnonce = uuid.uuid4().hex[:8]
-    response = hashlib.md5(
-        f"{ha1}:{nonce}:{nc}:{cnonce}:{qop}:{ha2}".encode()
-    ).hexdigest()
-
-    header = (
-        f'{header_name}: Digest username="{username}", realm="{realm}", '
-        f'nonce="{nonce}", uri="{uri}", response="{response}", '
-        f'algorithm=MD5, cnonce="{cnonce}", qop={qop}, nc={nc}'
-    )
-    if opaque:
-        header += f', opaque="{opaque}"'
-    return header
-
-
 def _build_ssl_context() -> ssl.SSLContext:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
@@ -358,8 +351,14 @@ def _build_gateway_config(domain: str, host: str, transport: str) -> GatewayConf
     )
 
 
-def _invite_target_uri(transport: str, address: str) -> str:
-    return f"{address};transport=tls" if transport == "tls" else address
+def _message_target_uri(transport: str, address: str) -> str:
+    """Keep the ACL's URI parameters, specifying the TLS transport once."""
+    address = address.strip("<>")
+    if transport != "tls":
+        return address
+    uri, sep, query = address.partition("?")
+    uri = re.sub(r";transport=[^;]*", "", uri, flags=re.IGNORECASE)
+    return f"{uri};transport=tls{sep}{query}"
 
 
 def _register_client(
@@ -396,34 +395,10 @@ def _register_client(
         cseq_method="REGISTER",
     )
 
-    raw_headers = "\r\n".join(
-        [response.start_line, *(f"{k}: {v}" for k, v in response.headers)]
-    )
-    challenge = re.search(
-        r"WWW-Authenticate:\s*Digest\s+(.*?)(?:\r\n(?!\s)|$)",
-        raw_headers,
-        re.DOTALL,
-    )
-    if challenge:
-        auth = _digest_auth(
-            sip_user,
-            sip_pass,
-            "REGISTER",
-            reg_uri,
-            challenge.group(1),
-            "Authorization",
-        )
-        headers[0] = (
-            f"Via: SIP/2.0/{transport} {local_ip}:{local_port};"
-            f"branch=z9hG4bK-{uuid.uuid4().hex[:12]};rport"
-        )
-        headers[5] = "CSeq: 2 REGISTER"
-        headers.append(auth)
-        stream.sock.sendall(_sip_request("REGISTER", reg_uri, headers))
-        response = stream.recv_final_response(
-            call_id=call_id,
-            cseq_number=2,
-            cseq_method="REGISTER",
+    if response.status_code() in (401, 407):
+        response, _ = _maybe_auth_resend(
+            stream, response, "REGISTER", reg_uri, headers, "",
+            sip_user, sip_pass, transport, local_ip, local_port, 5,
         )
 
     if response.status_code() != 200:
@@ -443,26 +418,13 @@ def _maybe_auth_resend(
     local_ip: str,
     local_port: int,
     cseq_index: int,
+    *,
+    deadline: float | None = None,
 ) -> tuple[SipFrame, list[str]]:
-    raw_headers = "\r\n".join(
-        [response.start_line, *(f"{k}: {v}" for k, v in response.headers)]
-    )
-    if response.status_code() == 407:
-        challenge_re = r"Proxy-Authenticate:\s*Digest\s+(.*?)(?:\r\n(?!\s)|$)"
-        auth_name = "Proxy-Authorization"
-    elif response.status_code() == 401:
-        challenge_re = r"WWW-Authenticate:\s*Digest\s+(.*?)(?:\r\n(?!\s)|$)"
-        auth_name = "Authorization"
-    else:
+    status = response.status_code()
+    if status not in (401, 407):
         return response, headers
-
-    challenge = re.search(challenge_re, raw_headers, re.DOTALL)
-    if not challenge:
-        raise RuntimeError(f"{method} {response.status_code()} without auth challenge")
-
-    auth = _digest_auth(
-        sip_user, sip_pass, method, uri, challenge.group(1), auth_name
-    )
+    auth = digest_authorization(sip_user, sip_pass, method, uri, status, response.headers)
     headers = [
         line
         for line in headers
@@ -488,17 +450,15 @@ def _maybe_auth_resend(
     )
     if not call_id:
         raise RuntimeError(f"{method} request is missing Call-ID")
-    receive_response = (
-        stream.recv_response if method == "INVITE" else stream.recv_final_response
-    )
-    return (
-        receive_response(
-            call_id=call_id,
-            cseq_number=cseq_num,
-            cseq_method=method,
-        ),
-        headers,
-    )
+    if method == "INVITE":
+        response = stream.recv_response(
+            call_id=call_id, cseq_number=cseq_num, cseq_method=method, deadline=deadline
+        )
+    else:
+        response = stream.recv_final_response(
+            call_id=call_id, cseq_number=cseq_num, cseq_method=method
+        )
+    return response, headers
 
 
 def _send_plain_message(
@@ -568,7 +528,7 @@ def _send_dialog_info(
     Returns the final response, or None when the station does not answer.
     """
     transport = gw.transport.upper()
-    request_uri = session.remote_contact or session.request_uri
+    request_uri, routes = session.dialog_request()
     cseq = max(session.invite_cseq, session.last_cseq) + 1
     headers = [
         f"Via: SIP/2.0/{transport} {local_ip}:{local_port};branch=z9hG4bK-{uuid.uuid4().hex[:12]};rport",
@@ -577,6 +537,7 @@ def _send_dialog_info(
         f"To: {session.remote_to}",
         f"Call-ID: {session.call_id}",
         f"CSeq: {cseq} INFO",
+        *routes,
         f"Contact: {session.local_contact}",
         "User-Agent: ABB-Welcome-HA/1.0",
         "Content-Type: application/dtmf-relay",
@@ -607,13 +568,6 @@ def _send_dialog_info(
     except TimeoutError:
         return None
     return response
-
-
-def _make_dummy_rtp_socket(bind_ip: str) -> tuple[socket.socket, int]:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind((bind_ip, 0))
-    sock.setblocking(False)
-    return sock, sock.getsockname()[1]
 
 
 def _build_offer_sdp(media_ip: str, audio_port: int, video_port: int) -> str:
@@ -655,16 +609,22 @@ def _start_invite_call(
 ) -> InviteSession:
     transport = gw.transport.upper()
     transport_param = f";transport={gw.transport}" if gw.transport == "tls" else ""
-    request_uri = door.address
-    target_uri = _invite_target_uri(gw.transport, request_uri)
+    request_uri = door.address.strip("<>")
+    target_uri = _message_target_uri(gw.transport, request_uri)
     local_contact = f"<sip:{sip_user}@{local_ip}:{local_port};transport={gw.transport}>"
     from_header = f"<sip:{sip_user}@{gw.sip_domain}{transport_param}>"
-    to_header = f"<{door.address}>"
+    to_header = f"<{request_uri}>"
 
-    audio_sock, audio_port = _make_dummy_rtp_socket(rtp_bind_ip)
-    video_sock, video_port = _make_dummy_rtp_socket(rtp_bind_ip)
-    sdp = _build_offer_sdp(media_ip, audio_port, video_port)
+    audio_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    video_sock = None
     try:
+        video_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for sock in (audio_sock, video_sock):
+            sock.bind((rtp_bind_ip, 0))
+            sock.setblocking(False)
+        sdp = _build_offer_sdp(
+            media_ip, audio_sock.getsockname()[1], video_sock.getsockname()[1]
+        )
         local_tag = uuid.uuid4().hex[:8]
         call_id = uuid.uuid4().hex[:16] + "@" + gw.sip_domain
         headers = [
@@ -683,146 +643,98 @@ def _start_invite_call(
         stream.sock.sendall(_sip_request("INVITE", request_uri, headers, sdp))
 
         deadline = time.monotonic() + invite_timeout
-        response = stream.recv_frame()
-        if response.status_code() in (401, 407):
-            response, headers = _maybe_auth_resend(
-                stream,
-                response,
-                "INVITE",
-                request_uri,
-                headers,
-                sdp,
-                sip_user,
-                sip_pass,
-                transport,
-                local_ip,
-                local_port,
-                5,
-            )
-
-        remote_to = ""
-        remote_contact = ""
-        invite_cseq = int(headers[5].split(":", 1)[1].strip().split()[0])
-        invite_branch = headers[0].split("branch=", 1)[1].split(";", 1)[0]
-
+        session = InviteSession(
+            target_uri=target_uri,
+            request_uri=request_uri,
+            call_id=call_id,
+            from_header=from_header,
+            local_tag=local_tag,
+            local_contact=local_contact,
+            invite_cseq=1,
+            invite_headers=headers,
+            remote_to=to_header,
+            audio_sock=audio_sock,
+            video_sock=video_sock,
+        )
+        response = stream.recv_response(
+            call_id=call_id, cseq_number=1, cseq_method="INVITE", deadline=deadline
+        )
         while True:
-            if response.is_response():
-                status = response.status_code() or 0
-                if response.header("To"):
-                    remote_to = response.header("To")
-                if response.header("Contact"):
-                    remote_contact = _parse_contact_uri(response.header("Contact"))
-
-                if status == 183:
-                    return InviteSession(
-                        target_uri=target_uri,
-                        request_uri=request_uri,
-                        call_id=call_id,
-                        from_header=from_header,
-                        local_tag=local_tag,
-                        local_contact=local_contact,
-                        invite_cseq=invite_cseq,
-                        invite_branch=invite_branch,
-                        remote_to=remote_to or f"{to_header};tag=unknown",
-                        established=False,
-                        remote_contact=remote_contact,
-                        audio_sock=audio_sock,
-                        video_sock=video_sock,
-                    )
-                if status == 200:
-                    session = InviteSession(
-                        target_uri=target_uri,
-                        request_uri=request_uri,
-                        call_id=call_id,
-                        from_header=from_header,
-                        local_tag=local_tag,
-                        local_contact=local_contact,
-                        invite_cseq=invite_cseq,
-                        invite_branch=invite_branch,
-                        remote_to=remote_to or f"{to_header};tag=unknown",
-                        established=True,
-                        remote_contact=remote_contact or request_uri,
-                        audio_sock=audio_sock,
-                        video_sock=video_sock,
-                    )
-                    _send_ack(stream, local_ip, local_port, gw, session)
+            status = response.status_code() or 0
+            if status in (401, 407) and session.invite_cseq == 1:
+                _ack_invite(stream, session, response)
+                response, session.invite_headers = _maybe_auth_resend(
+                    stream, response, "INVITE", request_uri, headers, sdp,
+                    sip_user, sip_pass, transport, local_ip, local_port, 5,
+                    deadline=deadline,
+                )
+                session.invite_cseq = 2
+                session.remote_to = to_header
+                session.remote_contact = ""
+                continue
+            if status >= 200:
+                _ack_invite(stream, session, response)
+                if session.established:
                     return session
-                if status >= 300:
-                    raise RuntimeError(f"INVITE failed: {response.start_line}")
+                raise RuntimeError(f"INVITE failed: {response.start_line}")
+            if status == 183:
+                session.remote_to = response.header("To") or to_header
+                session.remote_contact = _parse_contact_uri(response.header("Contact"))
+                session.record_routes = response.record_routes
+                stream.early_invite = session
+                return session
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("Timed out waiting for 183/200 from INVITE")
-            stream.sock.settimeout(remaining)
-            response = stream.recv_frame()
+            try:
+                response = stream.recv_response(
+                    call_id=call_id,
+                    cseq_number=session.invite_cseq,
+                    cseq_method="INVITE",
+                    deadline=deadline,
+                )
+            except TimeoutError:
+                stream.early_invite = session
+                try:
+                    _cancel_invite(stream, session, invite_timeout)
+                    if session.established:
+                        _send_bye(stream, local_ip, local_port, gw, sip_user, sip_pass, session)
+                except (OSError, RuntimeError) as err:
+                    _LOGGER.warning("Unlock INVITE cleanup failed: %s", err)
+                raise
     except Exception:
         audio_sock.close()
-        video_sock.close()
+        if video_sock is not None:
+            video_sock.close()
         raise
 
 
-def _send_ack(
-    stream: SipStream,
-    local_ip: str,
-    local_port: int,
-    gw: GatewayConfig,
-    session: InviteSession,
-) -> None:
-    transport = gw.transport.upper()
-    headers = [
-        f"Via: SIP/2.0/{transport} {local_ip}:{local_port};branch=z9hG4bK-{uuid.uuid4().hex[:12]};rport",
-        "Max-Forwards: 70",
-        f"From: {session.from_header};tag={session.local_tag}",
-        session.remote_to if session.remote_to.lower().startswith("to:") else f"To: {session.remote_to}",
-        f"Call-ID: {session.call_id}",
-        f"CSeq: {session.invite_cseq} ACK",
-        "Content-Length: 0",
-    ]
-    stream.sock.sendall(
-        ("\r\n".join([f"ACK {session.request_uri} SIP/2.0", *headers, "", ""])).encode("utf-8")
+def _ack_invite(stream: SipStream, session: InviteSession, response: SipFrame) -> None:
+    session.established = 200 <= (response.status_code() or 0) < 300
+    session.remote_to = response.header("To") or session.remote_to
+    if response.header("Contact"):
+        session.remote_contact = _parse_contact_uri(response.header("Contact"))
+    headers = invite_followup_headers(
+        session.invite_headers, "ACK",
+        response_to=session.remote_to, accepted=session.established,
     )
+    target = session.request_uri
+    if session.established:
+        session.record_routes = response.record_routes
+        target, routes = session.dialog_request()
+        headers.extend(routes)
+    stream.sock.sendall(_sip_request("ACK", target, headers))
 
 
-def _cancel_invite(
-    stream: SipStream,
-    local_ip: str,
-    local_port: int,
-    gw: GatewayConfig,
-    session: InviteSession,
-    timeout: float,
-) -> None:
-    transport = gw.transport.upper()
-    headers = [
-        f"Via: SIP/2.0/{transport} {local_ip}:{local_port};branch={session.invite_branch};rport",
-        "Max-Forwards: 70",
-        f"From: {session.from_header};tag={session.local_tag}",
-        f"To: {session.remote_to}",
-        f"Call-ID: {session.call_id}",
-        f"CSeq: {session.invite_cseq} CANCEL",
-        "User-Agent: ABB-Welcome-HA/1.0",
-        "Content-Length: 0",
-    ]
-    stream.sock.sendall(
-        ("\r\n".join([f"CANCEL {session.request_uri} SIP/2.0", *headers, "", ""])).encode("utf-8")
-    )
-
+def _cancel_invite(stream: SipStream, session: InviteSession, timeout: float) -> None:
+    headers = invite_followup_headers(session.invite_headers, "CANCEL")
+    stream.sock.sendall(_sip_request("CANCEL", session.request_uri, headers))
+    # A 200 for CANCEL doesn't end the INVITE. The INVITE's own final reply
+    # determines whether an ACK is enough or an answered call needs a BYE.
     deadline = time.monotonic() + timeout
-    saw_cancel_200 = False
-    saw_invite_487 = False
-    while time.monotonic() < deadline and not (saw_cancel_200 and saw_invite_487):
-        stream.sock.settimeout(deadline - time.monotonic())
-        frame = stream.recv_frame()
-        if not frame.is_response():
-            continue
-        status = frame.status_code() or 0
-        cseq = frame.header("CSeq")
-        if status == 200 and cseq.endswith("CANCEL"):
-            saw_cancel_200 = True
-            continue
-        if status == 487 and cseq.endswith("INVITE"):
-            saw_invite_487 = True
-            session.remote_to = frame.header("To") or session.remote_to
-            _send_ack(stream, local_ip, local_port, gw, session)
+    while stream.early_invite is session:
+        stream.recv_response(
+            call_id=session.call_id, cseq_number=session.invite_cseq,
+            cseq_method="INVITE", deadline=deadline,
+        )
 
 
 def _send_bye(
@@ -835,7 +747,7 @@ def _send_bye(
     session: InviteSession,
 ) -> SipFrame:
     transport = gw.transport.upper()
-    request_uri = session.remote_contact or session.request_uri
+    request_uri, routes = session.dialog_request()
     bye_cseq = max(session.invite_cseq, session.last_cseq) + 1
     headers = [
         f"Via: SIP/2.0/{transport} {local_ip}:{local_port};branch=z9hG4bK-{uuid.uuid4().hex[:12]};rport",
@@ -844,56 +756,20 @@ def _send_bye(
         f"To: {session.remote_to}",
         f"Call-ID: {session.call_id}",
         f"CSeq: {bye_cseq} BYE",
+        *routes,
         f"Contact: {session.local_contact}",
         "User-Agent: ABB-Welcome-HA/1.0",
     ]
-    stream.sock.sendall(
-        ("\r\n".join([f"BYE {request_uri} SIP/2.0", *headers, "Content-Length: 0", "", ""])).encode("utf-8")
+    stream.sock.sendall(_sip_request("BYE", request_uri, headers))
+
+    response = stream.recv_final_response(
+        call_id=session.call_id, cseq_number=bye_cseq, cseq_method="BYE"
     )
-
-    while True:
-        response = stream.recv_frame()
-        if response.is_response() and (response.status_code() or 0) // 100 == 1:
-            continue
-        if not response.is_response():
-            _send_sip_response(stream.sock, response, 200, "OK")
-            continue
-        break
-
     if response.status_code() in (401, 407):
-        raw_headers = "\r\n".join(
-            [response.start_line, *(f"{k}: {v}" for k, v in response.headers)]
+        response, _ = _maybe_auth_resend(
+            stream, response, "BYE", request_uri, headers, "",
+            sip_user, sip_pass, transport, local_ip, local_port, 5,
         )
-        if response.status_code() == 407:
-            challenge_re = r"Proxy-Authenticate:\s*Digest\s+(.*?)(?:\r\n(?!\s)|$)"
-            header_name = "Proxy-Authorization"
-        else:
-            challenge_re = r"WWW-Authenticate:\s*Digest\s+(.*?)(?:\r\n(?!\s)|$)"
-            header_name = "Authorization"
-        challenge = re.search(challenge_re, raw_headers, re.DOTALL)
-        if not challenge:
-            raise RuntimeError("BYE challenge missing auth header")
-        auth = _digest_auth(
-            sip_user, sip_pass, "BYE", request_uri, challenge.group(1), header_name
-        )
-        headers[0] = (
-            f"Via: SIP/2.0/{transport} {local_ip}:{local_port};"
-            f"branch=z9hG4bK-{uuid.uuid4().hex[:12]};rport"
-        )
-        headers[5] = f"CSeq: {bye_cseq + 1} BYE"
-        headers.append(auth)
-        stream.sock.sendall(
-            ("\r\n".join([f"BYE {request_uri} SIP/2.0", *headers, "Content-Length: 0", "", ""])).encode("utf-8")
-        )
-        while True:
-            response = stream.recv_frame()
-            if response.is_response() and (response.status_code() or 0) // 100 == 1:
-                continue
-            if not response.is_response():
-                _send_sip_response(stream.sock, response, 200, "OK")
-                continue
-            break
-
     return response
 
 
@@ -913,6 +789,7 @@ class SIPClient:
         legacy_first_door_hybrid: bool = True,
         dtmf_unlock_code: str = "",
         dtmf_second_lock_code: str = "",
+        fast_transport: str = "tcp",
     ) -> None:
         self.host = host
         self.username = username
@@ -924,6 +801,9 @@ class SIPClient:
         self.unlock_strategy = unlock_strategy
         self.default_unlock_station_id = default_unlock_station_id.strip()
         self.legacy_first_door_hybrid = legacy_first_door_hybrid
+        if fast_transport not in ("tcp", "tls"):
+            raise ValueError("fast_transport must be 'tcp' or 'tls'")
+        self.fast_transport = fast_transport
         self._dtmf_unlock_code = dtmf_unlock_code.strip()
         self._dtmf_second_lock_code = dtmf_second_lock_code.strip()
         self._first_station_id = self._derive_first_station_id(doors or [])
@@ -1011,7 +891,7 @@ class SIPClient:
         return False
 
     def _unlock_fast(self, door: DoorSpec, timeout: float) -> bool:
-        gw = _build_gateway_config(self.domain, self.host, "tcp")
+        gw = _build_gateway_config(self.domain, self.host, self.fast_transport)
         try:
             sock, local_ip, local_port = _build_socket(gw, timeout)
         except (ConnectionError, OSError) as err:
@@ -1028,7 +908,7 @@ class SIPClient:
                 gw,
                 self.username,
                 self.password,
-                door.address,
+                _message_target_uri(gw.transport, door.address),
                 door.unlock_body,
             )
             if response.status_code() != 200:
@@ -1147,6 +1027,8 @@ class SIPClient:
         finally:
             if session is not None:
                 try:
+                    if stream.early_invite is session:
+                        _cancel_invite(stream, session, timeout)
                     if session.established:
                         response = _send_bye(
                             stream,
@@ -1158,8 +1040,6 @@ class SIPClient:
                             session,
                         )
                         _LOGGER.debug("BYE result for %s: %s", door.name, response.start_line)
-                    else:
-                        _cancel_invite(stream, local_ip, local_port, gw, session, timeout)
                 except (ConnectionError, OSError, ssl.SSLError, TimeoutError, RuntimeError) as err:
                     if unlocked:
                         _LOGGER.debug("Call teardown issue after unlock for %s: %s", door.name, err)
@@ -1186,7 +1066,7 @@ class SIPClient:
             return None
         return UnlockMessage(
             station_id=spec.station_id,
-            target_uri=_invite_target_uri("tls", spec.address),
+            target_uri=_message_target_uri("tls", spec.address),
             body=spec.unlock_body,
         )
 
@@ -1229,8 +1109,8 @@ class SIPClient:
     ) -> bool:
         """Unlock a door using the correct MRANGE path.
 
-        force_fast sends the plain MESSAGE whatever the strategy; the caller
-        sets it while this station rings unanswered and so is busy for INVITE.
+        For a primary lock without an opener code, force_fast sends a plain
+        MESSAGE while this station's own call occupies the gateway.
         """
         try:
             spec = self._normalize_door(door, body)

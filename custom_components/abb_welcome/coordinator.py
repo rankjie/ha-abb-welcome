@@ -10,7 +10,7 @@ import socket
 import ssl
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -43,6 +43,8 @@ HISTORY_TYPES = ",".join(
         "com.abb.ispf.event.welcome.light",
     ]
 )
+_HISTORY_EVENT_TYPES = frozenset(HISTORY_TYPES.split(","))
+_CALL_OUTCOMES = ("call-answered", "call-missed", "call-terminated")
 
 POLL_INTERVAL_SECONDS = 30
 HISTORY_PAGE_SIZE = 20
@@ -51,7 +53,7 @@ SCREENSHOT_HISTORY_TYPE = "com.abb.ispf.event.welcome.screenshot"
 RING_HISTORY_TYPE = "com.abb.ispf.event.welcome.ring"
 CALL_OUTCOME_HISTORY_TYPES = ",".join(
     f"com.abb.ispf.event.welcome.{kind}"
-    for kind in ("call-answered", "call-missed", "call-terminated")
+    for kind in _CALL_OUTCOMES
 )
 CALL_HISTORY_CACHE_SECONDS = 15
 # Photos are requested lazily for rows the card may have loaded minutes ago,
@@ -99,13 +101,20 @@ class ABBWelcomeData:
     """Coordinator data: latest events + latest screenshot."""
 
     events: list[IntercomEvent] = field(default_factory=list)
-    latest_screenshot: bytes | None = None
-    latest_screenshot_event_id: str = ""
+    latest_screenshot_event: IntercomEvent | None = None
     latest_screenshots_by_station: dict[str, IntercomEvent] = field(
         default_factory=dict
     )
     last_event: IntercomEvent | None = None
-    newest_event_id: str = ""
+    history_loaded: bool = False
+
+    @property
+    def latest_screenshot(self) -> bytes | None:
+        return self.latest_screenshot_event.image_data if self.latest_screenshot_event else None
+
+    @property
+    def latest_screenshot_event_id(self) -> str:
+        return self.latest_screenshot_event.event_id if self.latest_screenshot_event else ""
 
 
 class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
@@ -169,61 +178,83 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.timestamp()
 
+    @classmethod
+    def _event_order(cls, event: IntercomEvent) -> tuple[bool, float]:
+        stamp = cls._timestamp_seconds(event.timestamp)
+        return stamp is not None, stamp or 0
+
     def _station_event_for_screenshot(
         self,
         screenshot: IntercomEvent,
-        events: list[IntercomEvent],
+        events: dict[str, IntercomEvent],
     ) -> IntercomEvent | None:
-        """Find the station event that most likely produced a screenshot."""
-        candidates = [
-            evt
-            for evt in events
-            if evt.event_id != screenshot.event_id and evt.station_id
-        ]
-        if not candidates:
-            return None
-
+        """Respect explicit portal links, including station-less call outcomes."""
         if screenshot.belongs_to:
-            for evt in candidates:
-                if (
-                    evt.event_id == screenshot.belongs_to
-                    or evt.belongs_to == screenshot.belongs_to
-                ):
-                    return evt
-
-        screenshot_ts = self._timestamp_seconds(screenshot.timestamp)
-        if screenshot_ts is None:
-            return candidates[0]
-
-        def score(evt: IntercomEvent) -> tuple[float, int]:
-            evt_ts = self._timestamp_seconds(evt.timestamp)
-            delta = abs((evt_ts or screenshot_ts) - screenshot_ts)
-            event_priority = 0 if evt.event_type == "ring" else 1
-            return (delta, event_priority)
-
-        best = min(candidates, key=score)
-        best_ts = self._timestamp_seconds(best.timestamp)
-        if best_ts is not None and abs(best_ts - screenshot_ts) > 120:
+            candidates = []
+            seen = {screenshot.event_id}
+            parent_id = screenshot.belongs_to
+            while parent_id:
+                if parent_id in seen:
+                    return None
+                seen.add(parent_id)
+                parent = events.get(parent_id)
+                if parent is None:
+                    # The root can fall outside the page. Only outcomes
+                    # reference a call here. A ring may itself name a gateway.
+                    candidates.extend(
+                        event for event in events.values()
+                        if event.station_id and event.event_type in _CALL_OUTCOMES
+                        and event.belongs_to == parent_id
+                    )
+                    break
+                if parent.station_id:
+                    candidates.append(parent)
+                if parent.event_type in ("ring", "call-surveillance"):
+                    break
+                if parent.event_type not in _CALL_OUTCOMES:
+                    return None
+                parent_id = parent.belongs_to
+        else:
+            # Some older events have no parent link. Only a single nearby
+            # station is usable: two calls can ring seconds apart.
+            stamp = self._timestamp_seconds(screenshot.timestamp)
+            if stamp is None:
+                return None
+            candidates = [
+                event for event in events.values()
+                if event.station_id and event.event_type in ("ring", "call-surveillance")
+                and (other := self._timestamp_seconds(event.timestamp)) is not None
+                and abs(stamp - other) <= 120
+            ]
+            if not any(self._event_order(event)[1] <= stamp for event in candidates):
+                return None
+        if len({event.station_id for event in candidates}) != 1:
             return None
-        return best
+        return candidates[0]
 
     @property
     def has_certs(self) -> bool:
         return self._has_certs
 
-    def async_schedule_ring_poll(self) -> None:
+    def _screenshot_id(self, station_id: str) -> str:
+        if not station_id:
+            return self._data.latest_screenshot_event_id
+        event = self._data.latest_screenshots_by_station.get(station_id)
+        return event.event_id if event else ""
+
+    def async_schedule_ring_poll(self, station_id: str = "") -> None:
         """Start one bounded portal-poll sequence for the latest SIP ring."""
         if not self._has_certs:
             return
         if self._ring_poll_task is not None and not self._ring_poll_task.done():
             self._ring_poll_task.cancel()
-        previous_id = self._data.latest_screenshot_event_id
+        previous_id = self._screenshot_id(station_id)
         self._ring_poll_task = self.hass.async_create_background_task(
-            self._async_poll_for_new_screenshot(previous_id),
+            self._async_poll_for_new_screenshot(station_id, previous_id),
             name="abb_welcome_ring_event_poll",
         )
 
-    async def _async_poll_for_new_screenshot(self, previous_id: str) -> None:
+    async def _async_poll_for_new_screenshot(self, station_id: str, previous_id: str) -> None:
         """Refresh briefly after a ring, stopping once its screenshot arrives."""
         current_task = asyncio.current_task()
         elapsed = 0.0
@@ -231,10 +262,10 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
             for delay in RING_EVENT_POLL_DELAYS:
                 await asyncio.sleep(max(0.0, delay - elapsed))
                 elapsed = delay
-                if self._data.latest_screenshot_event_id != previous_id:
+                if self._screenshot_id(station_id) != previous_id:
                     return
                 await self.async_request_refresh()
-                if self._data.latest_screenshot_event_id != previous_id:
+                if self._screenshot_id(station_id) != previous_id:
                     _LOGGER.info(
                         _LOG + "Ring-triggered poll found a new screenshot after %.0fs",
                         elapsed,
@@ -291,16 +322,32 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
             return False
 
     @staticmethod
-    def _response_events(response: requests.Response) -> list[dict[str, Any]]:
-        """Return dictionary events from a successful portal response."""
+    def _valid_event(item: Any, allowed_types: set[str] | frozenset[str]) -> bool:
+        return (
+            isinstance(item, dict)
+            and isinstance(item.get("id"), str)
+            and 0 < len(item["id"]) <= 256
+            and isinstance(item.get("type"), str)
+            and item["type"] in allowed_types
+            and isinstance(item.get("belongsTo"), (str, type(None)))
+        )
+
+    @classmethod
+    def _response_events(cls, response: requests.Response) -> list[dict[str, Any]]:
+        """Validate history before treating a page as the event baseline."""
         response.raise_for_status()
         data = response.json()
         if not isinstance(data, dict):
             raise TypeError("Unexpected portal event response")
-        events = data.get("events") or []
+        events = data.get("events")
         if not isinstance(events, list):
             raise TypeError("Unexpected portal events value")
-        return [event for event in events if isinstance(event, dict)]
+        valid = [event for event in events if cls._valid_event(event, _HISTORY_EVENT_TYPES)]
+        if events and not valid:
+            raise TypeError("No valid portal history events")
+        if len(valid) != len(events):
+            _LOGGER.warning(_LOG + "Ignored %d invalid history events", len(events) - len(valid))
+        return valid
 
     @staticmethod
     def _nested_exceptions(error: BaseException) -> tuple[BaseException, ...]:
@@ -443,12 +490,13 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
                 if raw.startswith(b"\xff\xd8"):
                     event.image_data = raw
                 else:
-                    event.payload_text = raw.decode("utf-8", "replace")[:500]
-                    payload = json.loads(event.payload_text)
+                    text = raw.decode("utf-8", "replace")
+                    event.payload_text = text[:500]
+                    payload = json.loads(text)
                     if isinstance(payload, dict):
-                        event.local_id = str(payload.get("local_id", "")).strip()
+                        event.local_id = str(payload.get("local_id") or "").strip()
                         event.local_name = repair_utf8_mojibake(
-                            str(payload.get("local_name", "")).strip()
+                            str(payload.get("local_name") or "").strip()
                         )
                         if event.local_id:
                             event.station_id = event.local_id.split("@", 1)[
@@ -503,12 +551,7 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
         return [
             self._decode_event(item)
             for item in items[:limit]
-            if isinstance(item, dict)
-            and isinstance(item.get("id"), str)
-            and 0 < len(item["id"]) <= 256
-            and isinstance(item.get("type"), str)
-            and item["type"] in allowed_types
-            and isinstance(item.get("belongsTo"), (str, type(None)))
+            if self._valid_event(item, allowed_types)
         ]
 
     def _fetch_portal_call_history(
@@ -625,7 +668,11 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
             response = session.get(
                 f"{self._portal_url}/event", params=params, timeout=15
             )
-            normal_events = self._response_events(response)
+            try:
+                normal_events = self._response_events(response)
+            except TypeError:
+                _LOGGER.warning(_LOG + "Portal history poll failed (kind=invalid_response)")
+                return self._data
             raw_events = list(normal_events)
 
             if not self._screenshot_history_checked:
@@ -647,77 +694,51 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
                         raw_events.extend(historical)
 
             if not raw_events:
+                self._data = replace(self._data, history_loaded=True)
                 return self._data
 
-            polled_events: list[IntercomEvent] = []
-            newest_screenshot: bytes | None = None
-            newest_screenshot_id = ""
-
-            for evt in raw_events:
-                ie = self._decode_event(evt)
-                if ie.image_data and not newest_screenshot:
-                    newest_screenshot = ie.image_data
-                    newest_screenshot_id = ie.event_id
-                polled_events.append(ie)
-
-            station_match_events = polled_events + self._data.events
-            for ie in polled_events:
-                if not ie.image_data:
-                    continue
-                station_event = self._station_event_for_screenshot(
-                    ie, station_match_events
-                )
-                if station_event is None:
-                    continue
-                ie.station_id = station_event.station_id
-                ie.local_id = station_event.local_id
-                ie.local_name = station_event.local_name or self._station_names.get(
-                    ie.station_id, ""
-                )
-
-            # Prepend polled events to the existing newest-first list, removing
-            # portal page overlap before applying the retained history cap.
-            merged_events = self._deduplicate_events(
-                polled_events + self._data.events
+            polled_events = [self._decode_event(evt) for evt in raw_events]
+            merged = self._deduplicate_events(polled_events + self._data.events)
+            merged.sort(key=self._event_order, reverse=True)
+            calls = {
+                event.event_id: event for event in merged
+                if event.event_id and event.event_type != "screenshot"
+            }
+            data = replace(
+                self._data,
+                history_loaded=True,
+                latest_screenshots_by_station=dict(self._data.latest_screenshots_by_station),
             )
-            merged_events.sort(
-                key=lambda event: (
-                    self._timestamp_seconds(event.timestamp) is not None,
-                    self._timestamp_seconds(event.timestamp) or 0,
-                ),
-                reverse=True,
-            )
-            self._data.events = merged_events[:HISTORY_EVENT_CAP]
 
-            if newest_screenshot:
-                self._data.latest_screenshot = newest_screenshot
-                self._data.latest_screenshot_event_id = newest_screenshot_id
-
-            # Portal events are newest-first; older frames must not replace newer ones.
-            by_station = self._data.latest_screenshots_by_station
-            for ie in reversed(polled_events):
-                if not (ie.image_data and ie.station_id):
+            # Revisit unresolved pictures when their parent arrives on a later
+            # page. Keep the latest records even after they leave the history cap.
+            for index in reversed(range(len(merged))):
+                event = merged[index]
+                if event.event_type != "screenshot":
+                    if not data.last_event or self._event_order(event) >= self._event_order(data.last_event):
+                        data.last_event = event
                     continue
-                current = by_station.get(ie.station_id)
-                current_ts = (
-                    self._timestamp_seconds(current.timestamp) if current else None
-                )
-                new_ts = self._timestamp_seconds(ie.timestamp)
-                # A restored frame may be newer than anything on the first page.
-                if (
-                    current_ts is not None
-                    and new_ts is not None
-                    and current_ts > new_ts
-                ):
+                if not event.image_data:
                     continue
-                by_station[ie.station_id] = ie
+                if not event.station_id:
+                    station = self._station_event_for_screenshot(event, calls)
+                    if station:
+                        event = merged[index] = replace(
+                            event,
+                            station_id=station.station_id,
+                            local_id=station.local_id,
+                            local_name=station.local_name,
+                        )
+                latest = data.latest_screenshot_event
+                if not latest or self._event_order(event) >= self._event_order(latest):
+                    data.latest_screenshot_event = event
+                if event.station_id:
+                    current = data.latest_screenshots_by_station.get(event.station_id)
+                    if not current or self._event_order(event) >= self._event_order(current):
+                        data.latest_screenshots_by_station[event.station_id] = event
 
-            # Latest non-screenshot event for the sensor
-            for ie in polled_events:
-                if ie.event_type != "screenshot":
-                    self._data.last_event = ie
-                    break
-
+            data.events = merged[:HISTORY_EVENT_CAP]
+            self._data = data
             _LOGGER.info(
                 _LOG + "Polled %d events (%d screenshots)",
                 len(polled_events),
@@ -799,7 +820,6 @@ class ABBWelcomeCoordinator(DataUpdateCoordinator[ABBWelcomeData]):
         before = self._station_screenshot_ids()
         data = await self.hass.async_add_executor_job(self.poll_events)
         if self._station_screenshot_ids() != before:
-            # Snapshot now: the next poll mutates the dict in an executor thread.
             payload = self._station_screenshots_payload()
             self._screenshot_store.async_delay_save(
                 lambda: payload,

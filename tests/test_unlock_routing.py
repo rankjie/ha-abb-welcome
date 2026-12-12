@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 import types
 from pathlib import Path
+
+import pytest
 
 _PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "abb_welcome"
 
@@ -47,6 +50,81 @@ def _app_data(doors: list[dict]) -> dict:
         const.CONF_GATEWAY_PROFILE: const.GATEWAY_PROFILE_APP_MANAGED,
         "doors": doors,
     }
+
+
+def _entry_client(profile, strategy, door):
+    source = _PKG_DIR / "__init__.py"
+    node = next(
+        node for node in ast.parse(source.read_text()).body
+        if isinstance(node, ast.FunctionDef) and node.name == "_build_client"
+    )
+    namespace = {**vars(const), "SIPClient": sip_client.SIPClient}
+    exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), "exec"), namespace)
+    return namespace["_build_client"](types.SimpleNamespace(
+        data={
+            "gateway_ip": "192.0.2.10", "gateway_profile": profile,
+            "sip_username": "test", "sip_password": "synthetic",
+            "sip_domain": "example.invalid", "doors": [door],
+        },
+        options={"unlock_strategy": strategy, "default_unlock_station_id": "station-front"},
+    ))
+
+
+@pytest.mark.parametrize(
+    "profile, strategy, force, suffix, transport, port",
+    [
+        (None, "hybrid", False, "", "tcp", 5060),
+        ("web_admin", "standard", True, "", "tcp", 5060),
+        ("app_managed", "fast", False, "", "tls", 5061),
+        ("app_managed", "hybrid", False, ";transport=tls", "tls", 5061),
+        ("app_managed", "standard", True, "", "tls", 5061),
+    ],
+)
+def test_plain_message_uses_the_profile_transport(
+    monkeypatch, profile, strategy, force, suffix, transport, port
+):
+    door = {**FRONT, "address": FRONT["address"] + suffix}
+    client = _entry_client(profile, strategy, door)
+    sent = []
+
+    class Socket:
+        timeout = 3.0
+
+        def gettimeout(self):
+            return self.timeout
+
+        def settimeout(self, value):
+            self.timeout = value
+
+        def sendall(self, data):
+            sent.append(data.decode())
+
+        def recv(self, _size):
+            headers = dict(
+                line.split(": ", 1) for line in sent[-1].split("\r\n\r\n")[0].split("\r\n")[1:]
+            )
+            return (
+                f"SIP/2.0 200 OK\r\nCall-ID: {headers['Call-ID']}\r\n"
+                f"CSeq: {headers['CSeq']}\r\nContent-Length: 0\r\n\r\n"
+            ).encode()
+
+        def close(self):
+            pass
+
+    def connect(gateway, _timeout):
+        assert (gateway.transport, gateway.gw_port) == (transport, port)
+        return Socket(), "192.0.2.20", 40000
+
+    monkeypatch.setattr(sip_client, "_build_socket", connect)
+    assert client.unlock_door(door, force_fast=force)
+    register, message = sent
+    param = ";transport=tls" if transport == "tls" else ""
+    assert register.startswith(f"REGISTER sip:example.invalid{param} SIP/2.0\r\n")
+    target = FRONT["address"] + param
+    assert message.startswith(f"MESSAGE {target} SIP/2.0\r\n")
+    assert f"\r\nTo: <{target}>\r\n" in message
+    assert message.endswith("\r\n\r\n1")
+    assert all(f"\r\nVia: SIP/2.0/{transport.upper()} " in request for request in sent)
 
 
 def _client(doors: list[dict], *, strategy: str, default: str = ""):

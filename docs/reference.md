@@ -19,8 +19,8 @@ Gateway-level entities:
   [Preview before answering](calls.md#preview-before-answering).
 - `switch.<gateway>_live_still` - with Ring preview on, the camera still during
   a ring is a live frame instead of the previous visitor's screenshot.
-- `binary_sensor.<gateway>_intercom_ringing` - turns on briefly when a SIP ring
-  is observed.
+- `binary_sensor.<gateway>_intercom_ringing` - turns on for five seconds
+  after a SIP ring. See [Ring status](#ring-status).
 - `image.<gateway>_latest_screenshot` - latest gateway screenshot from event
   history.
 - `event.<gateway>_intercom` - ring / call / door-open event entity.
@@ -28,6 +28,26 @@ Gateway-level entities:
 - `sensor.<gateway>_sip_listener` - diagnostic state for the realtime SIP
   listener.
 - `button.<gateway>_refresh_events` - manually poll portal event history.
+
+## Ring status
+
+Use the ringing sensor's `ring_status` attribute for the latest incoming call.
+It is absent before the first ring. The five-second pulse and the
+`abb_welcome_ring` event keep their existing timing. The attribute can change
+even while the sensor is off.
+
+| Value | What HA observed |
+| --- | --- |
+| `ringing` | An incoming INVITE is pending or being previewed. |
+| `answered` | HA sent a final acceptance (200 OK). This does not indicate that audio arrived. |
+| `cancelled` | The gateway withdrew the invitation. Another device may have answered, or the caller may have stopped ringing. |
+| `released` | HA released its preview without answering. Other devices may still be ringing. |
+| `disconnected` | The listener lost the connection before an answer. The outcome is unknown. |
+| `expired` | The local 45-second ring window elapsed without a final result. |
+
+Use the portal's later call history to distinguish answered and missed calls
+when the gateway provides those events. Match `call_id` when following a
+specific SIP ring. An outcome from a previous call cannot overwrite a new ring.
 
 ## Services
 
@@ -87,10 +107,9 @@ condition:
 
 ## Ring relay probe
 
-The gateway sends a ringing station's audio and video to the devices that
-answer the ring, and can stop at a limit. A device past the limit shows no
-video. To measure this, run the action below in **Developer Tools → Actions**,
-then ring the door station once and let it ring until it stops:
+To check which contacts receive early media, run the action below in
+**Developer Tools → Actions**, then ring the door station once and let it
+ring until it stops:
 
 ```yaml
 action: abb_welcome.probe_ring_relay
@@ -102,8 +121,11 @@ The integration registers extra contacts for its own SIP account (8 by
 default, `probes` changes that) and answers the ring from each one, 2.5
 seconds apart, without accepting the call. When the ring ends, a notification
 lists for every contact which lines it took, how many packets it received and
-when the gateway cancelled it. A contact with 0 packets was not served. Other devices can miss video during
-the probed ring, and Home Assistant's camera should stay closed.
+when the gateway cancelled it. A zero count means no packets reached that
+socket during the test. It cannot identify a gateway limit or rule out a
+network problem. Other devices can miss video during the probed ring.
+Keep HA's camera closed and note which apps were open and when. Compare
+[separate rings](gateway-behavior.md#preview-order-and-video-size).
 
 `test` chooses how the contacts answer:
 

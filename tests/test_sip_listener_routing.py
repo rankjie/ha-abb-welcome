@@ -282,3 +282,129 @@ def test_register_rejection_carries_the_status_code(monkeypatch) -> None:
     with pytest.raises(sip_listener.RegisterRejectedError) as raised:
         _register(listener)
     assert raised.value.status_code == 403
+
+
+class _Registrar(_Writer):
+    """Local registrar that challenges removal of the listener's binding."""
+
+    def __init__(self, reader):
+        super().__init__()
+        self.reader = reader
+        self.expires = []
+        self.closed = False
+        self.proxy = False
+
+    def get_extra_info(self, name):
+        assert name == "sockname"
+        return "192.0.2.2", 40000
+
+    def write(self, data):
+        super().write(data)
+        if not data.startswith(b"REGISTER "):
+            return
+        headers = dict(line.split(": ", 1) for line in data.decode().split("\r\n")[1:] if line)
+        self.expires.append(int(headers["Expires"]))
+        auth_name = "Proxy-Authorization" if self.proxy else "Authorization"
+        challenge = self.expires[-1] == 0 and auth_name not in headers
+        status = "407 Proxy Authentication Required" if self.proxy else "401 Unauthorized"
+        header = "Proxy-Authenticate" if self.proxy else "WWW-Authenticate"
+        auth = f'{header}: Digest realm="gateway", nonce="test"\r\n' if challenge else ""
+        if not challenge:
+            status = "200 OK"
+        reply = (
+            f"SIP/2.0 {status}\r\nCall-ID: {headers['Call-ID']}\r\n"
+            f"CSeq: {headers['CSeq']}\r\n{auth}Content-Length: 0\r\n\r\n"
+        )
+        asyncio.get_running_loop().call_soon(self.reader.feed_data, reply.encode())
+
+    def close(self):
+        self.closed = True
+        self.reader.feed_eof()
+
+    async def wait_closed(self):
+        pass
+
+
+async def _listening(monkeypatch, **kwargs):
+    reading = asyncio.Event()
+
+    class Reader(asyncio.StreamReader):
+        async def readuntil(self, separator):
+            if listener.state == "registered":
+                reading.set()
+            return await super().readuntil(separator)
+
+    reader = Reader()
+    writer = _Registrar(reader)
+
+    async def connect(*_args, **_kwargs):
+        return reader, writer
+
+    monkeypatch.setattr(sip_listener.asyncio, "open_connection", connect)
+    listener = sip_listener.SipListener(
+        "gateway.invalid", "ha", "synthetic", "example.invalid", transport="tcp", **kwargs
+    )
+    listener.start()
+    await asyncio.wait_for(reading.wait(), 1)
+    return listener, reader, writer
+
+
+@pytest.mark.parametrize("proxy", [False, True])
+def test_stopping_an_idle_listener_completes_challenged_deregistration(monkeypatch, proxy):
+    async def scenario():
+        listener, _, writer = await _listening(monkeypatch)
+        writer.proxy = proxy
+        await listener.stop()
+        assert writer.expires == [600, 0, 0]
+        assert writer.closed and listener.state == "stopped"
+
+    asyncio.run(scenario())
+
+
+def test_register_deadline_during_a_split_invite_preserves_its_body(monkeypatch):
+    async def scenario():
+        rings = []
+        listener, reader, writer = await _listening(monkeypatch, on_ring=rings.append)
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        body = b"v=0\r\n"
+        try:
+            monkeypatch.setattr(loop, "time", lambda: now() + 539)
+            reader.feed_data(
+                b"INVITE sip:ha@example.invalid SIP/2.0\r\n"
+                b"From: <sip:door@example.invalid>\r\nCall-ID: split\r\n"
+                b"CSeq: 1 INVITE\r\nContent-Length: 5\r\n\r\nv="
+            )
+            await asyncio.sleep(0)
+            monkeypatch.setattr(loop, "time", lambda: now() + 541)
+            await asyncio.sleep(0.01)
+            reader.feed_data(body[2:])
+            await asyncio.sleep(0.01)
+            assert [ring.call_id for ring in rings] == ["split"]
+            assert rings[0].raw_invite.endswith(body)
+            assert writer.expires == [600, 600]
+        finally:
+            await listener.stop()
+
+    asyncio.run(scenario())
+
+
+def test_successful_registration_resets_reconnect_delay(monkeypatch):
+    listener = sip_listener.SipListener("gateway.invalid", "ha", "test", "example.invalid")
+    delays = []
+
+    async def connect():
+        if len(delays) == 2:
+            listener._set_state("registered")
+        raise ConnectionResetError
+
+    async def retry(waiter, timeout):
+        waiter.close()
+        delays.append(timeout)
+        if len(delays) < 3:
+            raise TimeoutError
+
+    listener._connect_register_and_read = connect
+    monkeypatch.setattr(asyncio, "wait_for", retry)
+    asyncio.run(listener._main_loop())
+    assert delays == [2, 5, 2]

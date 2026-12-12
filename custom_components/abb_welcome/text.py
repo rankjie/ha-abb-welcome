@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 _MOJIBAKE_MARKERS = ("Ã", "Â", "â")
-GATEWAY_TEXT_ENCODINGS = ("utf-8", "utf-8-sig", "cp1252", "latin-1")
+GATEWAY_TEXT_ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")
 
 _MOJIBAKE_REPLACEMENTS = {
     "â€˜": "‘",

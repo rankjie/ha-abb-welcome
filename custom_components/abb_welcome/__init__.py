@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import socket
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlparse
 
@@ -99,6 +100,7 @@ from .streaming_state import (
     RING_ARM_SECONDS,
     arm,
     disarm,
+    end_ring,
     is_pickup_allowed,
     set_pickup_allowed,
     set_preview_before_answer,
@@ -287,6 +289,7 @@ def _build_client(entry: ConfigEntry) -> SIPClient:
         unlock_strategy=strategy,
         default_unlock_station_id=default_station_id,
         legacy_first_door_hybrid=not is_app_managed,
+        fast_transport="tls" if is_app_managed else "tcp",
         dtmf_unlock_code=str(entry.options.get(CONF_DTMF_UNLOCK_CODE) or ""),
         dtmf_second_lock_code=str(
             entry.options.get(CONF_DTMF_SECOND_LOCK_CODE) or ""
@@ -494,17 +497,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             if sensor is not None:
                 sensor.trigger_ring(payload)
             async_dispatcher_send(hass, signal_door_call(entry.entry_id))
-            coordinator.async_schedule_ring_poll()
+            coordinator.async_schedule_ring_poll(station_id)
             if is_pickup_allowed(hass, entry.entry_id):
-                # Auto-arm streaming so the user can answer the ring within
-                # the next minute (clicking the camera or accepting a HomeKit
-                # doorbell notification triggers a stream straight away).
+                # Associate this arm with the ring so a late CANCEL cannot
+                # close a newer viewer's window.
                 arm(
                     hass,
                     entry.entry_id,
                     reason=ARM_REASON_RING,
                     duration=RING_ARM_SECONDS,
                     station_id=station_id,
+                    ring_call_id=call.call_id,
                 )
             else:
                 _LOGGER.info(
@@ -514,6 +517,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     call.call_id,
                 )
                 disarm(hass, entry.entry_id)
+
+        def _on_ring_end(call_id: str, status: str) -> None:
+            end_ring(hass, entry.entry_id, call_id, status)
+            sensor = entry_data.get("ringing_sensor")
+            if sensor is not None:
+                sensor.end_ring(call_id, status)
 
         def _on_frame(payload: dict) -> None:
             hass.bus.async_fire(EVENT_SIP_FRAME, payload)
@@ -639,6 +648,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             port=SIP_PORT_TLS,
             transport="tls",
             on_ring=_on_ring,
+            on_ring_end=_on_ring_end,
             on_frame=_on_frame,
             on_message=_on_message,
             on_message_diagnostic=_on_message_diagnostic,
@@ -742,23 +752,34 @@ def _fetch_gateway_device_list(gateway_ip: str, admin_password: str) -> str:
     return listing
 
 
+def _gateway_device_rows(raw: str, kind: str) -> Iterator[list[str]]:
+    """Reject partial records before replacing the entire stored device list."""
+    seen = set()
+    for item in raw.split(";"):
+        parts = item.strip().split("+")
+        if not parts[0].startswith(kind + "_"):
+            continue
+        if len(parts) < 3:
+            raise ValueError(f"Incomplete {kind} in gateway device list")
+        address = parts[1].strip()
+        if not address.isascii() or not address.isdigit() or address in seen:
+            raise ValueError(f"Invalid or duplicate {kind} address in gateway device list")
+        seen.add(address)
+        parts[1] = address
+        parts[2] = repair_utf8_mojibake(unquote(parts[2])).strip()
+        yield parts
+
+
 def _parse_gateway_doors(raw: str, sip_domain: str) -> list[dict]:
     """Parse adduser.cgi?type=getdevicelist into entry.data['doors']."""
     doors: list[dict] = []
-    for item in filter(None, raw.split(";")):
-        parts = item.split("+")
-        if len(parts) < 3 or not parts[0].startswith("outdoorstation_"):
-            continue
-
-        device_id = parts[1].strip()
-        name = repair_utf8_mojibake(unquote(parts[2].strip()))
-        if not device_id or not name:
-            continue
-
-        station_id = f"10000000{device_id}"
+    for parts in _gateway_device_rows(raw, "outdoorstation"):
+        if not parts[2]:
+            raise ValueError("Missing outdoor station name in gateway device list")
+        station_id = f"10000000{parts[1]}"
         doors.append(
             {
-                "name": name,
+                "name": parts[2],
                 "address": f"sip:{station_id}@{sip_domain}",
                 "station_id": station_id,
                 "body": "1",
@@ -776,14 +797,9 @@ def _parse_gateway_doors(raw: str, sip_domain: str) -> list[dict]:
 def _parse_gateway_relays(raw: str) -> list[dict]:
     """Parse the relay actuators from adduser.cgi?type=getdevicelist."""
     relays: list[dict] = []
-    for item in filter(None, raw.split(";")):
-        parts = item.split("+")
-        if len(parts) < 3 or not parts[0].startswith("relay_"):
-            continue
-        address = parts[1].strip()
-        if not address.isdigit():
-            raise ValueError("Invalid relay address in gateway device list")
-        name = repair_utf8_mojibake(unquote(parts[2].strip())) or f"Relay {address}"
+    for parts in _gateway_device_rows(raw, "relay"):
+        address = parts[1]
+        name = parts[2] or f"Relay {address}"
         relays.append({"name": name, "address": address})
     return relays
 
@@ -798,18 +814,19 @@ def _fetch_topology_from_gateway(
         _LOGGER.error("[abb] refresh_doors: device list request failed: %s", err)
         return None
 
-    doors = _parse_gateway_doors(raw, sip_domain)
+    try:
+        doors = _parse_gateway_doors(raw, sip_domain)
+        relays = _parse_gateway_relays(raw)
+    except ValueError as err:
+        _LOGGER.warning("[abb] refresh_doors: invalid device list: %s", err)
+        return None
     if not doors:
-        # Item kinds are fixed type labels; the names after them are private.
-        kinds = sorted({item.split("+", 1)[0].split("_", 1)[0][:32] for item in raw.split(";")})
         _LOGGER.warning(
-            "[abb] device list has no outdoorstation entries "
-            "(%d characters, item kinds: %s)",
+            "[abb] device list has no outdoorstation entries (%d characters)",
             len(raw),
-            ", ".join(kinds[:10]),
         )
         return None
-    return doors, _parse_gateway_relays(raw)
+    return doors, relays
 
 
 def _doors_equal(a: list[dict], b: list[dict]) -> bool:
@@ -1305,13 +1322,20 @@ def _async_register_services(hass: HomeAssistant) -> None:
             if not refresh_entries and skipped_entries:
                 raise HomeAssistantError(skipped_error)
 
+            failed = 0
             for entry in refresh_entries:
-                await _async_refresh_doors_for_entry(hass, entry, reload_on_change=True)
+                if await _async_refresh_doors_for_entry(hass, entry, reload_on_change=True) is None:
+                    failed += 1
             if skipped_entries:
                 _LOGGER.warning(
                     "[abb] refresh_doors skipped %d app-managed entry or entries; "
                     "their topology requires re-pairing",
                     skipped_entries,
+                )
+            if failed:
+                raise HomeAssistantError(
+                    f"Could not read the device list from {failed} gateway(s). "
+                    "Their saved doors and relays are unchanged."
                 )
 
         hass.services.async_register(
@@ -1600,6 +1624,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload ABB Welcome config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
+        disarm(hass, entry.entry_id)
         await async_unregister_frontend(hass, entry.entry_id)
         hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok

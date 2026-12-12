@@ -29,6 +29,14 @@
   gateway), check that **Conversation** is on; the gateway may not ring an
   app without it. A pairing approved by hand can leave it off, and setup's
   confirm step warns when the gateway reports it off.
+  If the listener registers but sees no INVITE, check whether the Welcome app
+  rings and whether MyBuildings records the same press. Check the indoor
+  station address and master/slave setting against the installation before
+  changing anything. See [83341 reports](gateway-behavior.md#missing-rings-on-the-83341).
+- **The app or HA shows a black picture during a ring**: test separate rings
+  with each client first. Check for incoming video RTP before investigating
+  decoding. [Preview order and video size](gateway-behavior.md#preview-order-and-video-size)
+  explains why changing resolution alone may not help.
 - **A door does not open**: try **Standard** unlock strategy. If the panel
   accepts the request but the door stays locked, as on the IP touch 7 setup
   described in [Setup](setup.md#busch-jaeger-ip-touch-7), set the [door opener code](unlocking.md#door-opener-code).

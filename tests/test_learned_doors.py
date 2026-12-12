@@ -75,6 +75,38 @@ def test_acl_without_a_domain_is_still_rejected(rsa_key):
         portal.parse_acl_update(f"{secret}\n[network]\nlocalid=x\n", pem)
 
 
+@pytest.mark.parametrize("record", [
+    "name=Front",
+    "address=",
+    "address=not-a-station",
+    "address=sip:@sip.example.invalid",
+    "address=sip:100000001@",
+    "address=sip:100000001@sip.example.invalid\n"
+    "[outdoorstation_2]\naddress=sip:100000001@sip.example.invalid;transport=tls",
+])
+def test_invalid_listed_stations_do_not_activate_learning_or_create_ambiguous_doors(
+    rsa_key, record
+):
+    encrypted, pem = rsa_key
+    payload = f"{encrypted}\n[network]\ndomain={DOMAIN}\n[outdoorstation_1]\n{record}\n"
+    with pytest.raises(portal.PortalError, match="station"):
+        portal.parse_acl_update(payload, pem)
+
+
+def test_acl_keeps_station_uri_parameters_and_the_paired_permission(rsa_key):
+    encrypted, pem = rsa_key
+    address = f"sip:front@{DOMAIN}:5061;transport=tls;user=phone"
+    payload = (
+        f"{encrypted}\n[network]\ndomain={DOMAIN}\nsystemtype=GlobalIP\n"
+        "[user_0]\nusername=ha-client\nopendoor=no\n"
+        f"[outdoorstation_1]\nname=Front\naddress={address}\n"
+    )
+    _, _, doors = portal.parse_acl_update(payload, pem, "ha-client")
+    assert doors == [
+        {"name": "Front", "address": address, "station_id": "front", "can_unlock": False}
+    ]
+
+
 # --- which entries learn ---------------------------------------------------
 
 

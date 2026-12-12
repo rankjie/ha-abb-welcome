@@ -1,4 +1,4 @@
-"""Door unlock over the dialer's established call with the same station."""
+"""Door unlock during incoming and outgoing calls with the same station."""
 
 from __future__ import annotations
 
@@ -8,8 +8,10 @@ import logging
 import sys
 import types
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
+from test_ringing_unanswered import _ring, _ringing_listener
 
 _PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "abb_welcome"
 _PACKAGE = "abb_active_call_unlock_test"
@@ -253,11 +255,34 @@ def test_repeated_challenge_fails_without_a_third_send():
     asyncio.run(scenario())
 
 
-def test_challenge_without_parameters_fails_without_a_resend():
+@pytest.mark.parametrize("challenge", [
+    {},
+    {"WWW-Authenticate": 'Digest realm="example.invalid"'},
+    {"WWW-Authenticate": CHALLENGE + ", algorithm=SHA-256"},
+    {"WWW-Authenticate": 'Digest realm="gateway", nonce="test", qop="auth-int"'},
+])
+def test_unusable_challenge_fails_without_a_resend(challenge):
     async def scenario():
-        dialer, gateway = _dialer(scripts=[[("401 Unauthorized", {})]])
+        dialer, gateway = _dialer(scripts=[[("401 Unauthorized", challenge)]])
         assert await dialer.send_unlock_message("100000002", BACK_TARGET, "1") is False
         assert len(gateway.requests) == 1
+
+    asyncio.run(scenario())
+
+
+def test_legacy_challenge_without_qop_uses_the_legacy_digest():
+    async def scenario():
+        challenge = {"WWW-Authenticate": 'Digest realm="gateway", nonce="test"'}
+        dialer, gateway = _dialer(scripts=[[("401 Unauthorized", challenge)], OK])
+        assert await dialer.send_unlock_message("100000002", BACK_TARGET, "1")
+        _, headers, _ = _parse_request(gateway.requests[1])
+        value = headers["Authorization"]
+        assert "qop=" not in value and "cnonce=" not in value and "nc=" not in value
+        from hashlib import md5
+        a1 = md5(b"synthetic-user:gateway:synthetic-password").hexdigest()
+        a2 = md5(f"MESSAGE:{BACK_TARGET}".encode()).hexdigest()
+        response = md5(f"{a1}:test:{a2}".encode()).hexdigest()
+        assert f'response="{response}"' in value
 
     asyncio.run(scenario())
 
@@ -341,20 +366,6 @@ def test_invite_route_message_is_none_for_an_unusable_door():
     assert _client().invite_route_message({"name": "Nothing"}) is None
 
 
-class _Stream:
-    def __init__(self) -> None:
-        self.sock = types.SimpleNamespace(
-            sendall=lambda _data: None, settimeout=lambda _timeout: None
-        )
-
-    def recv_frame(self):
-        return sip_client.SipFrame(
-            "SIP/2.0 200 OK",
-            [("To", "<sip:ignored@example.invalid>;tag=remote")],
-            b"",
-        )
-
-
 @pytest.mark.parametrize(
     "address",
     [
@@ -367,7 +378,7 @@ def test_invite_route_message_targets_the_uri_the_invite_route_uses(address):
     client = _client(doors=(FRONT, door))
     gw = sip_client._build_gateway_config("example.invalid", "192.0.2.10", "tls")
     session = sip_client._start_invite_call(
-        _Stream(),
+        sip_client.SipStream(_ScriptedSocket([])),
         "192.0.2.20",
         40000,
         gw,
@@ -379,7 +390,7 @@ def test_invite_route_message_targets_the_uri_the_invite_route_uses(address):
         "127.0.0.1",
     )
     session.close_media()
-    assert client.invite_route_message(door).target_uri == session.target_uri
+    assert client.invite_route_message(door).target_uri == session.target_uri == BACK_TARGET
 
 
 @pytest.fixture(scope="module")
@@ -442,7 +453,7 @@ def _press(
         entry_data = {"intercom_dialer": dialer} if with_dialer else {}
         if ringing is not None:
             entry_data["sip_listener"] = types.SimpleNamespace(
-                is_station_ringing_unanswered=lambda station_id: station_id == ringing
+                has_call_with_station=lambda station_id: station_id == ringing
             )
 
         async def executor(function, *args):
@@ -863,8 +874,13 @@ class _ScriptedSocket:
         self._pending = b""
         self.requests: list[tuple[str, dict[str, str], str]] = []
 
-    def settimeout(self, _timeout) -> None:
-        return None
+        self._timeout = 3.0
+
+    def gettimeout(self):
+        return self._timeout
+
+    def settimeout(self, timeout) -> None:
+        self._timeout = timeout
 
     def close(self) -> None:
         return None
@@ -900,6 +916,193 @@ class _ScriptedSocket:
             raise TimeoutError("synthetic timeout")
         data, self._pending = self._pending, b""
         return data
+
+
+@pytest.mark.parametrize(
+    "strategy, transport, result",
+    [
+        ("hybrid", "tcp", "200 OK"),
+        ("standard", "tls", "200 OK"),
+        ("hybrid", "tcp", "403 Forbidden"),
+    ],
+)
+def test_unlock_after_answering_an_incoming_non_default_station(
+    button_module, monkeypatch, strategy, transport, result
+):
+    class Gateway(_ScriptedSocket):
+        def sendall(self, data):
+            line, headers, body = _parse_request(data.decode())
+            self.requests.append((line, headers, body))
+            method = line.split()[0]
+            if method == "REGISTER":
+                self._reply(headers, "200 OK")
+            elif method == "INVITE":
+                self._reply(headers, "486 Busy Here")
+            elif method == "MESSAGE":
+                self._reply(headers, result)
+
+    sock = Gateway([])
+    monkeypatch.setattr(sip_client, "_build_socket", lambda *_: (sock, "192.0.2.20", 40000))
+    monkeypatch.setattr(sip_client, "_guess_media_ip", lambda *_: "192.0.2.20")
+
+    async def executor(function, *args):
+        return function(*args)
+
+    async def scenario():
+        station = BACK["station_id"]
+        listener, writer = _ringing_listener(station)
+        pickup = asyncio.create_task(listener.accept_pending_call(
+            station_id=station, media_ip="192.0.2.2", audio_port=40000, video_port=40002,
+        ))
+        await asyncio.sleep(0)
+        await listener._dispatch(_ring("ACK", station), writer, "192.0.2.2", 5061)
+        assert (await pickup).answered
+
+        client = _client(strategy=strategy, fast_transport=transport)
+        button = button_module.ABBWelcomeDoorButton(client, BACK, "gateway", "entry", {})
+        button.hass = types.SimpleNamespace(
+            data={const.DOMAIN: {"entry": {"sip_listener": listener}}},
+            async_add_executor_job=executor,
+        )
+        if result == "200 OK":
+            await button.async_press()
+        else:
+            with pytest.raises(button_module.HomeAssistantError, match="Failed to unlock"):
+                await button.async_press()
+        assert [line.split()[0] for line, _, _ in sock.requests] == ["REGISTER", "MESSAGE"]
+        line, headers, body = sock.requests[-1]
+        target = BACK_TARGET if transport == "tls" else BACK["address"]
+        assert (line, headers["To"], body) == (f"MESSAGE {target} SIP/2.0", f"<{target}>", "1")
+        assert listener.has_call_with_station(station)
+
+    asyncio.run(scenario())
+
+
+def _short_call(monkeypatch, sock):
+    monkeypatch.setattr(
+        sip_client, "_build_socket", lambda *_args: (sock, "192.0.2.20", 40000)
+    )
+    monkeypatch.setattr(sip_client, "_guess_media_ip", lambda *_args: "192.0.2.20")
+    monkeypatch.setattr(sip_client, "_register_client", lambda *_args: None)
+    return _client(strategy="standard").unlock_door(BACK)
+
+
+def test_video_bind_failure_releases_both_media_sockets(monkeypatch):
+    audio, video = Mock(), Mock()
+    video.bind.side_effect = OSError("no video port")
+    monkeypatch.setattr(sip_client.socket, "socket", Mock(side_effect=[audio, video]))
+    gateway = _ScriptedSocket([])
+    assert not _short_call(monkeypatch, gateway)
+    audio.close.assert_called_once_with()
+    video.close.assert_called_once_with()
+    assert not gateway.requests
+
+
+@pytest.mark.parametrize("foreign", [{"Call-ID": "other"}, {"CSeq": "2 INVITE"}])
+def test_unrelated_success_never_starts_an_unlock(monkeypatch, foreign):
+    class Gateway(_ScriptedSocket):
+        def sendall(self, data):
+            line, headers, body = _parse_request(data.decode())
+            self.requests.append((line, headers, body))
+            if line.startswith("INVITE "):
+                self._reply({**headers, **foreign}, "200 OK")
+                self._reply(headers, "486 Busy Here")
+            elif line.startswith(("MESSAGE ", "BYE ")):
+                self._reply(headers, "200 OK")
+
+    sock = Gateway([])
+    assert not _short_call(monkeypatch, sock)
+    (invite, original, _), (ack, reply, _) = sock.requests
+    assert ack == invite.replace("INVITE ", "ACK ")
+    assert reply["Via"] == original["Via"]
+    assert reply["To"] == original["To"] + ";tag=remote"
+
+
+@pytest.mark.parametrize("answer_at", ["message", "cancel", "never"])
+def test_early_unlock_finishes_the_invite_once(monkeypatch, answer_at):
+    class Gateway(_ScriptedSocket):
+        def sendall(self, data):
+            line, headers, body = _parse_request(data.decode())
+            self.requests.append((line, headers, body))
+            invite = self.requests[0][1]
+            method = line.split()[0]
+            if method == "INVITE":
+                self._reply(headers, "183 Session Progress")
+            if method.lower() == answer_at:
+                self._reply(invite, "200 OK", ["Contact: <sip:door@192.0.2.10:5061>"])
+            if method in ("MESSAGE", "CANCEL", "BYE"):
+                self._reply(headers, "200 OK")
+            if method == "CANCEL" and answer_at == "never":
+                self._reply(invite, "487 Request Terminated")
+
+    sock = Gateway([])
+    assert _short_call(monkeypatch, sock)
+    methods = [line.split()[0] for line, _, _ in sock.requests]
+    assert methods == ["INVITE", "MESSAGE"] + {
+        "message": ["ACK", "BYE"],
+        "cancel": ["CANCEL", "ACK", "BYE"],
+        "never": ["CANCEL", "ACK"],
+    }[answer_at]
+    invite = sock.requests[0][1]
+    if "CANCEL" in methods:
+        cancel = sock.requests[methods.index("CANCEL")][1]
+        assert cancel["To"] == invite["To"]
+        assert cancel["Via"] == invite["Via"]
+    ack, headers, _ = sock.requests[methods.index("ACK")]
+    assert headers["CSeq"] == "1 ACK"
+    if answer_at == "never":
+        assert headers["Via"] == invite["Via"]
+    else:
+        assert headers["Via"] != invite["Via"]
+        assert ack == "ACK sip:door@192.0.2.10:5061 SIP/2.0"
+        assert sock.requests[-1][0] == "BYE sip:door@192.0.2.10:5061 SIP/2.0"
+
+
+def test_short_call_handles_challenge_after_provisional_and_matches_retry(monkeypatch):
+    class Gateway(_ScriptedSocket):
+        def sendall(self, data):
+            line, headers, body = _parse_request(data.decode())
+            self.requests.append((line, headers, body))
+            if headers["CSeq"] == "1 INVITE":
+                self._reply(headers, "100 Trying")
+                self._reply(headers, "407 Proxy Auth", [f"Proxy-Authenticate: {CHALLENGE}"])
+            elif headers["CSeq"] == "2 INVITE":
+                self._reply(self.requests[0][1], "486 Busy Here")
+                self._reply(headers, "200 OK")
+            elif line.startswith(("MESSAGE ", "BYE ")):
+                self._reply(headers, "200 OK")
+
+    sock = Gateway([])
+    assert _short_call(monkeypatch, sock)
+    assert [headers["CSeq"] for _, headers, _ in sock.requests] == [
+        "1 INVITE", "1 ACK", "2 INVITE", "2 ACK", "1 MESSAGE", "3 BYE"
+    ]
+
+
+def test_short_call_returns_via_the_proxy_but_the_plain_message_is_independent(monkeypatch):
+    routes = {}
+
+    class Gateway(_ScriptedSocket):
+        def sendall(self, data):
+            line, headers, body = _parse_request(data.decode())
+            self.requests.append((line, headers, body))
+            routes[line.split()[0]] = [
+                value for value in data.decode().splitlines() if value.startswith("Route: ")
+            ]
+            if line.startswith("INVITE "):
+                self._reply(headers, "200 OK", [
+                    "Record-Route: <sip:first.invalid;lr>, <sip:second.invalid;lr>",
+                    "Contact: <sip:station@example.invalid>",
+                ])
+            elif line.startswith(("MESSAGE ", "BYE ")):
+                self._reply(headers, "200 OK")
+
+    sock = Gateway([])
+    assert _short_call(monkeypatch, sock)
+    assert routes["ACK"] == routes["BYE"] == [
+        "Route: <sip:second.invalid;lr>", "Route: <sip:first.invalid;lr>",
+    ]
+    assert routes["MESSAGE"] == []
 
 
 def _unlock_over_own_call(monkeypatch, info_responses, **codes):

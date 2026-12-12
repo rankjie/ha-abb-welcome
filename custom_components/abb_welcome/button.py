@@ -126,13 +126,10 @@ class ABBWelcomeDoorButton(ButtonEntity):
         _LOGGER.debug("Unlocking door: %s", self._attr_name)
         body = "a" if self._second_lock else None
         success = await self._unlock_in_active_call(body)
-        if success is None and body is None and self._station_is_ringing():
-            # An unanswered ring (also one HA previews) holds the gateway's
-            # only call slot, so an INVITE gets 486 Busy. A plain MESSAGE works
-            # like the panel's unlock key during the ring and opens this station.
-            _LOGGER.info(
-                "[abb] Pressed during an unanswered ring: forcing the fast route"
-            )
+        if success is None and body is None and self._has_incoming_call():
+            # The incoming call still occupies the gateway's only call slot
+            # after pickup. Only its own station can use a plain MESSAGE here.
+            _LOGGER.info("[abb] Unlock pressed during this station's incoming call")
             success = await self.hass.async_add_executor_job(
                 partial(self._sip_client.unlock_door, self._door, force_fast=True)
             )
@@ -146,10 +143,10 @@ class ABBWelcomeDoorButton(ButtonEntity):
                 f"Failed to unlock door: {self._attr_name}"
             )
 
-    def _station_is_ringing(self) -> bool:
-        """Return whether this station itself has an unanswered ring."""
+    def _has_incoming_call(self) -> bool:
+        """Return whether this station is ringing, previewed or answered by HA."""
         listener = self.hass.data[DOMAIN][self._entry_id].get("sip_listener")
-        return listener is not None and listener.is_station_ringing_unanswered(
+        return listener is not None and listener.has_call_with_station(
             self._sip_client.door_station_id(self._door)
         )
 

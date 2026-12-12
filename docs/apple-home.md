@@ -127,6 +127,12 @@ Each camera exposes:
 - `lan_rtsp_proxy_port`: the selected proxy port.
 - `lan_rtsp_proxy_running`: whether the proxy is running.
 
+Station numbers can repeat across gateways. The first configured gateway
+keeps its original stream names. Other gateways append their Home Assistant
+entry ID, so unloading one cannot remove another gateway's stream. Use the
+camera's current `lan_rtsp_url` for manual clients. Check it again after
+removing the first gateway and reloading the others.
+
 On setup/reload, the integration tries the saved preferred port first. If that
 port is occupied, it scans upward from `18556`, starts on the first free port,
 and persists the new port in the config entry options. This avoids requiring a
