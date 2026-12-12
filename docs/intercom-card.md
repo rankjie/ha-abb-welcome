@@ -95,6 +95,11 @@ Live starts with sound unless `start_with_sound` is `false`. If the browser
 refuses to autoplay with sound, the card starts muted and says so; select the
 speaker button to listen.
 
+The card shows **Ringing** for the selected station while the sensor's
+[`ring_status`](reference.md#ring-status) is `ringing`, even after the
+five-second notification pulse ends. If Home Assistant answers sooner, the
+indicator clears immediately. Older sensors without `ring_status` use the pulse.
+
 During a ring, the gateway's **Ring preview** switch also applies to this
 card. With it enabled, opening Live previews the
 visitor and starting talkback answers the call. With it disabled, opening Live

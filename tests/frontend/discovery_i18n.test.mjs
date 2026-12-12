@@ -438,6 +438,22 @@ test("gateway-wide ring state is shown only on the matching station card", () =>
   );
 });
 
+test("ring_status takes precedence over the notification pulse for this station", () => {
+  const ring = (state, status) => ({
+    state,
+    attributes: { station_id: "front", ring_status: status },
+  });
+  assert.equal(ringMatchesStation(ring("on", "ringing"), "front"), true);
+  assert.equal(ringMatchesStation(ring("off", "ringing"), "front"), true);
+  assert.equal(ringMatchesStation(ring("off", "ringing"), "back"), false);
+  for (const status of ["answered", "cancelled", "released", "disconnected", "expired"]) {
+    assert.equal(ringMatchesStation(ring("on", status), "front"), false, status);
+  }
+  for (const state of ["unknown", "unavailable"]) {
+    assert.equal(ringMatchesStation(ring(state, "ringing"), "front"), false, state);
+  }
+});
+
 test("pickLanguage: it* → it, everything else → en", () => {
   assert.equal(pickLanguage("it"), "it");
   assert.equal(pickLanguage("it-IT"), "it");

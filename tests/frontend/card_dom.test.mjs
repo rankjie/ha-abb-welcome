@@ -198,6 +198,41 @@ test("native video unmute and mic-denied retry work through the real card", asyn
     },
   };
   card.connectedCallback();
+  await t.test("the ring badge follows attribute updates after the pulse", (t) => {
+    const initial = card.hass;
+    t.after(() => { card.hass = initial; });
+    const { ringBadge } = card._refs;
+    const update = (status) => {
+      card.hass = {
+        ...initial,
+        entities: {
+          ...initial.entities,
+          "binary_sensor.ring": { device_id: "gateway", platform: "abb_welcome" },
+        },
+        states: {
+          ...initial.states,
+          "camera.door": { state: "idle", attributes: { station_id: "front" } },
+          "binary_sensor.ring": {
+            state: "off",
+            attributes: { station_id: "front", station_name: "Front", ring_status: status },
+          },
+        },
+      };
+    };
+    update("ringing");
+    assert.equal(ringBadge.classList.contains("hidden"), false);
+    assert.equal(ringBadge.textContent, "Ringing · Front");
+    for (const offline of [{ connected: false }, { connection: { connected: false } }]) {
+      card.hass = { ...card.hass, ...offline };
+      assert.equal(ringBadge.classList.contains("hidden"), true);
+      update("ringing");
+      assert.equal(ringBadge.classList.contains("hidden"), false);
+    }
+    update("cancelled");
+    assert.equal(ringBadge.classList.contains("hidden"), true);
+    assert.equal(card._live, false);
+    assert.deepEqual(serviceCalls, []);
+  });
   await t.test("ABB history loads only on demand and cleared photos never affect Live", async () => {
     const requests = [];
     let photoObserver;

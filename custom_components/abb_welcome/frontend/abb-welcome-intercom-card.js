@@ -464,12 +464,17 @@ export function ringMatchesStation(ringState, stationId) {
     typeof stationId === "string" || typeof stationId === "number"
       ? String(stationId).trim()
       : "";
-  if (!target || !ringState || ringState.state !== "on") return false;
+  const state = ringState?.state;
+  if (!target || (state !== "on" && state !== "off")) return false;
   const attributes = ringState.attributes || {};
+  // The five-second notification pulse can end before or after the ringing stops.
+  const ringing = attributes.ring_status === undefined
+    ? state === "on"
+    : attributes.ring_status === "ringing";
   const source = String(
     attributes.station_id || attributes.caller_user || ""
   ).trim();
-  return !!source && source === target;
+  return ringing && source === target;
 }
 
 export function entitySuggestion(hass, entityId) {
@@ -2401,9 +2406,11 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     refs.historyPhotoLabel.textContent = s.history_photos;
     refs.historyPhotoSwitch.setAttribute("aria-label", s.history_photos);
 
-    // ring badge
-    const ringId = this._hass ? this._ringEntity() : "";
-    const ringState = ringId && this._hass.states && this._hass.states[ringId];
+    // Hide the last known ring while Home Assistant is disconnected.
+    const connected = this._hass && this._hass.connected !== false &&
+      this._hass.connection?.connected !== false;
+    const ringId = connected ? this._ringEntity() : "";
+    const ringState = ringId && this._hass.states?.[ringId];
     const stationId = resolveStationId(
       this._hass,
       this._config.camera,
