@@ -1324,7 +1324,7 @@ const INTERCOM_SKIN_CSS = `
   :is(.panel-card, .compact-card) .placeholder > svg,
   :is(.panel-card, .compact-card) .controls button.btn::before,
   :is(.panel-card, .compact-card) .video-tools button::before { display: none; }
-  .panel-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 62%; }
+  .panel-state { display: inline-flex; flex-shrink: 0; align-items: center; gap: 6px; min-width: 0; max-width: 62%; }
   .panel-state-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .panel-bell-icon { --panel-icon-size: 16px; }
 `;
