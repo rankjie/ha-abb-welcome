@@ -113,10 +113,16 @@ class TestListenerPreview(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await self.listener.answer_previewed_call(_CALL_ID))
 
     async def test_cancel_after_answering_does_not_end_the_call(self) -> None:
-        await self._answer()
+        self.assertTrue(await self._answer())
         await self.listener._dispatch(_request("CANCEL"), self.writer, "192.0.2.2", 5061)
 
-        self.assertNotIn(b"487", self.writer.data)
+        responses = _responses(self.writer.data)
+        self.assertEqual(
+            [message.splitlines()[0] for message in responses],
+            ["SIP/2.0 183 Session Progress", "SIP/2.0 200 OK", "SIP/2.0 200 OK"],
+        )
+        self.assertIn("CSeq: 1 INVITE", responses[1])
+        self.assertIn("CSeq: 1 CANCEL", responses[2])
         self.assertIn(_CALL_ID, self.listener._accepted_dialogs)
 
     async def test_releasing_a_preview_ends_only_this_branch(self) -> None:
