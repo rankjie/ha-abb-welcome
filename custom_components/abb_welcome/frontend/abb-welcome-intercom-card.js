@@ -52,6 +52,10 @@ export const STRINGS = {
     name_default: "Intercom",
     live: "Live",
     stop: "Stop",
+    panel_start: "Start video", panel_stop: "Stop video", panel_placeholder: "Start video",
+    panel_idle: "Idle", panel_playing: "Live", panel_waiting: "Waiting for video",
+    panel_buffering: "Interrupted", panel_paused: "Paused", panel_blocked: "Playback blocked",
+    panel_mic: "Microphone on", panel_tap_off: "Tap to turn off", panel_release_off: "Release to turn off",
     live_starting: "Connecting…",
     video_waiting: "Waiting for video…",
     video_playing: "Video live",
@@ -124,6 +128,10 @@ export const STRINGS = {
     name_default: "Citofono",
     live: "Live",
     stop: "Stop",
+    panel_start: "Avvia video", panel_stop: "Termina video", panel_placeholder: "Avvia il video",
+    panel_idle: "A riposo", panel_playing: "In diretta", panel_waiting: "Attesa video",
+    panel_buffering: "Video interrotto", panel_paused: "In pausa", panel_blocked: "Video bloccato",
+    panel_mic: "Microfono acceso", panel_tap_off: "Tocca per spegnere", panel_release_off: "Rilascia per spegnere",
     live_starting: "Connessione…",
     video_waiting: "In attesa del video…",
     video_playing: "Video in diretta",
@@ -202,10 +210,13 @@ export function pickLanguage(lang) {
 
 const FORM_STRINGS = {
   en: {
-    labels: { camera: "ABB camera", name: "Display name", unlock_button: "Unlock button (override)", ring_sensor: "Ring sensor (override)", station_id: "Station ID (advanced override)", talk_mode: "Talk button", start_with_sound: "Sound on when Live starts" },
+    panelOption: "Panel",
+    compactOption: "Compact",
+    labels: { camera: "ABB camera", name: "Display name", skin: "Appearance", unlock_button: "Unlock button (override)", ring_sensor: "Ring sensor (override)", station_id: "Station ID (advanced override)", talk_mode: "Talk button", start_with_sound: "Sound on when Live starts" },
     helpers: {
       camera: "Choose the ABB Welcome camera for this entrance.",
       name: "Optional short title, for example Entrance. Empty uses the camera name.",
+      skin: "Standard (default) follows the dashboard theme. Panel has dark keys and amber icons. Compact follows the dashboard theme with edge-to-edge video and a shorter control strip.",
       unlock_button: "Leave empty for safe automatic discovery. An override may control another button: check the target shown before confirming.",
       ring_sensor: "Leave empty to discover the ABB ring sensor. Override only when automatic discovery cannot identify it.",
       station_id: "Normally leave empty: read from the camera. Only enter the exact ABB station ID if its metadata is missing; this is not an entity ID.",
@@ -214,10 +225,13 @@ const FORM_STRINGS = {
     },
   },
   it: {
-    labels: { camera: "Camera ABB", name: "Nome visualizzato", unlock_button: "Pulsante apertura (override)", ring_sensor: "Sensore squillo (override)", station_id: "ID stazione (override avanzato)", talk_mode: "Pulsante Parla", start_with_sound: "Audio attivo all'avvio del Live" },
+    panelOption: "Pannello",
+    compactOption: "Compatta",
+    labels: { camera: "Camera ABB", name: "Nome visualizzato", skin: "Aspetto", unlock_button: "Pulsante apertura (override)", ring_sensor: "Sensore squillo (override)", station_id: "ID stazione (override avanzato)", talk_mode: "Pulsante Parla", start_with_sound: "Audio attivo all'avvio del Live" },
     helpers: {
       camera: "Seleziona la camera ABB Welcome di questo ingresso.",
       name: "Titolo breve facoltativo, ad esempio Ingresso. Se vuoto usa il nome della camera.",
+      skin: "Standard (predefinita) segue il tema della dashboard. Pannello ha tasti scuri e icone ambra. Compatta segue il tema della dashboard, con video a tutta larghezza e una fascia comandi più bassa.",
       unlock_button: "Lascia vuoto per il rilevamento automatico sicuro. Un override può comandare un altro pulsante: verifica il destinatario prima di confermare.",
       ring_sensor: "Lascia vuoto per rilevare il sensore squillo ABB. Impostalo solo se il rilevamento automatico non riesce a identificarlo.",
       station_id: "Normalmente lascia vuoto: viene letto dalla camera. Inserisci l'ID ABB esatto solo se manca nei metadati; non è un ID entità.",
@@ -229,6 +243,7 @@ const FORM_STRINGS = {
 
 // Toggle suits a mouse; hold keeps the microphone on only while pressed.
 const TALK_MODES = ["toggle", "hold"];
+const SKINS = ["standard", "panel", "compact"];
 
 function validateCardConfig(config) {
   if (!config || typeof config.camera !== "string" || !/^camera\.[^\s.]+$/.test(config.camera)) {
@@ -254,6 +269,9 @@ function validateCardConfig(config) {
   }
   if (config.talk_mode != null && !TALK_MODES.includes(config.talk_mode)) {
     throw new Error('abb-welcome-intercom-card: "talk_mode" must be "toggle" or "hold"');
+  }
+  if (config.skin != null && config.skin !== "" && !SKINS.includes(config.skin)) {
+    throw new Error('abb-welcome-intercom-card: "skin" must be "standard", "panel" or "compact"');
   }
 }
 
@@ -1286,6 +1304,186 @@ const CARD_CSS = `
   .history-picture:not(.hidden) { min-height: 24px; margin-top: 8px; }
   .history-picture img { display: block; max-width: min(100%, 480px); max-height: 360px; object-fit: contain; border-radius: 6px; }
   .hidden { display: none !important; }
+  .ptt-copy { display: contents; }
+  .panel-icon, .compact-history-icon { display: none; }
+`;
+
+// Both optional appearances use HA's native MDI icons and the same controls.
+const INTERCOM_SKIN_CSS = `
+  :is(.panel-card, .compact-card) .panel-icon {
+    --mdc-icon-size: var(--panel-icon-size);
+    display: inline-flex; flex: none; width: var(--mdc-icon-size); height: var(--mdc-icon-size);
+    pointer-events: none;
+  }
+  :is(.panel-card, .compact-card) .panel-state:not(.ringing) .panel-icon,
+  :is(.panel-card, .compact-card) .placeholder > svg,
+  :is(.panel-card, .compact-card) .controls button.btn::before,
+  :is(.panel-card, .compact-card) .video-tools button::before { display: none; }
+  .panel-state { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 62%; }
+  .panel-state-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .panel-bell-icon { --panel-icon-size: 16px; }
+`;
+
+// Panel adapts the buttons designed by @HAREDCASA (upstream PR #42).
+const PANEL_CSS = `
+  ha-card.panel-card {
+    --tile: #23232b; --ink: #eeedf3; --subtle: #c2c0ca;
+    --panel-icon-size: 42px;
+    --amber: #e58e07; --gold: #ffd064; --edge: #34343e;
+    --primary-text-color: var(--ink); --secondary-text-color: var(--subtle);
+    --divider-color: var(--edge); --secondary-background-color: var(--tile);
+    display: block; box-sizing: border-box; width: 100%; container-type: inline-size;
+    color-scheme: dark; font-family: Roboto, -apple-system, "Segoe UI", Arial, sans-serif;
+    color: var(--ink); background: #111216; border: 1px solid #25262d;
+    border-radius: 20px; box-shadow: 0 5px 15px rgb(22 21 24 / 12%);
+  }
+  .panel-card .header { min-height: 58px; gap: 8px; padding: 8px 14px; }
+  .panel-card .name { font-size: 19px; line-height: 1.22; font-weight: 640; letter-spacing: -.02em; }
+  .panel-card .panel-state {
+    min-height: 28px; box-sizing: content-box; padding: 0 10px;
+    border: 1px solid #40404b; border-radius: 18px; background: var(--tile);
+    color: var(--subtle); font-size: 12px; font-weight: 550; line-height: 1.25;
+  }
+  .panel-card .panel-state.playing { background: #22232a; color: #e7e5ed; }
+  .panel-card .panel-state.ringing { border-color: #976322; background: #352a1c; color: #ffcd73; }
+  .panel-card .media:not(:fullscreen) {
+    box-sizing: border-box; margin: 0 10px; border: 1px solid #33333c; border-radius: 9px;
+  }
+  .panel-card .placeholder { gap: 5px; color: #bcbac3; }
+  .panel-video-icon { --panel-icon-size: 28px; color: #85848e; }
+  .panel-card .placeholder-text { font-size: 13px; font-weight: 400; }
+  .panel-card .controls {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 6px; padding: 8px 10px 11px;
+  }
+  .panel-card .controls button.btn {
+    box-sizing: border-box; min-height: 104px; padding: 6px 3px; gap: 4px;
+    border: 1px solid #2c2d35; border-radius: 14px; background: var(--tile); color: var(--ink);
+    font-family: inherit; font-size: 13px; font-weight: 400;
+    line-height: 1.18; white-space: normal; overflow-wrap: anywhere; text-align: center;
+  }
+  .panel-card .controls .panel-icon { color: var(--amber); }
+  .panel-card .controls .panel-door-icon { color: var(--gold); }
+  .panel-card .controls button.ptt-btn:disabled {
+    opacity: 1; background: #1c1c23; color: #b7b5c2; border-color: #292a32;
+  }
+  .panel-card .ptt-btn:disabled .panel-icon { color: #9997a3; }
+  .panel-card .controls .ptt-btn.connecting { border-color: #976322; }
+  .panel-card .controls .ptt-btn.talking { background: #30271f; border-color: #d89032; gap: 2px; }
+  .panel-card .ptt-btn.talking .panel-icon { --panel-icon-size: 40px; color: #ffab36; }
+  .panel-card .ptt-btn.talking .ptt-label { font-weight: 660; line-height: 1.14; }
+  .panel-card .ptt-hint { color: #e4d7c6; font-size: 12px; font-weight: 420; line-height: 1.15; }
+  .panel-card .video-tools { right: 7px; bottom: 7px; gap: 5px; }
+  .panel-card .video-tools button {
+    box-sizing: border-box; width: 44px; height: 44px; background: rgb(17 18 22 / 93%);
+    color: var(--ink); border: 1px solid #797781; --panel-icon-size: 22px;
+  }
+  .panel-card .video-tools .audio-btn.active { color: #ffbf5d; }
+  .panel-card .call-history { color: var(--subtle); margin: 0 12px; padding: 0 1px 3px; }
+  .panel-card .history-summary { min-height: 44px; font-size: 13px; font-weight: 450; }
+  .panel-card button:focus-visible, .panel-card summary:focus-visible {
+    outline: 2px solid var(--gold); outline-offset: -3px;
+  }
+  @container (min-width: 560px) {
+    .panel-card .header { min-height: 68px; padding-inline: 21px; }
+    .panel-card .name { font-size: 22px; }
+    .panel-card .panel-state { font-size: 13px; padding-inline: 12px; }
+    .panel-card .media:not(:fullscreen) { margin-inline: 16px; }
+    .panel-card .controls { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; padding: 12px 16px 15px; }
+    .panel-card .controls button.btn { --panel-icon-size: 64px; min-height: 128px; gap: 6px; font-size: 16px; border-radius: 18px; }
+    .panel-card .controls .ptt-btn.talking { gap: 3px; }
+    .panel-card .ptt-btn.talking .panel-icon { --panel-icon-size: 57px; }
+    .panel-card .ptt-hint { font-size: 13px; }
+    .panel-card .call-history { margin-inline: 18px; }
+    .panel-card .history-summary { font-size: 14px; }
+  }
+`;
+
+// Compact is an edge-to-edge monitor and one action strip. Break on the width
+// of the card itself, so a narrow dashboard column stays usable on a tablet.
+const COMPACT_CSS = `
+  ha-card.compact-card {
+    /* Read HA's active theme without redefining tokens inside the card. */
+    --compact-surface: var(--ha-card-background, var(--card-background-color, #fff));
+    --compact-ink: var(--primary-text-color, #213038);
+    --compact-muted: var(--secondary-text-color, var(--compact-ink));
+    --compact-line: var(--ha-card-border-color, var(--divider-color, #dedfd6));
+    --compact-success: var(--success-color, #378371);
+    --compact-warning: var(--warning-color, #c3771e);
+    --compact-live: var(--compact-ink);
+    --compact-ring: var(--compact-ink);
+    --compact-mic-fill: var(--secondary-background-color, var(--compact-surface));
+    --compact-ring-fill: var(--compact-mic-fill);
+    --panel-icon-size: 22px;
+    display: block; box-sizing: border-box; width: 100%; container-type: inline-size;
+    color: var(--compact-ink); background-color: var(--compact-surface);
+    border: 1px solid var(--compact-line); border-radius: 14px; box-shadow: none;
+    font: 500 14px/1.2 system-ui, sans-serif;
+  }
+  @supports (color: color-mix(in srgb, black, white)) {
+    ha-card.compact-card {
+      /* Derive state foregrounds from readable theme text, not raw status colors. */
+      --compact-live: color-mix(in srgb, var(--compact-ink) 70%, var(--compact-success));
+      --compact-ring: color-mix(in srgb, var(--compact-ink) 70%, var(--compact-warning));
+      --compact-mic-fill: color-mix(in srgb, var(--card-background-color, #fff) 82%, var(--compact-success));
+      --compact-ring-fill: color-mix(in srgb, var(--card-background-color, #fff) 84%, var(--compact-warning));
+    }
+  }
+  .compact-card .header { min-height: 48px; gap: 12px; padding: 6px 14px; }
+  .compact-card .name { color: var(--compact-ink); font-size: 17px; font-weight: 680; letter-spacing: -.025em; }
+  .compact-card .panel-state { color: var(--compact-muted); font-size: 12px; font-weight: 650; }
+  .compact-card .panel-state:not(.ringing)::before {
+    content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  }
+  .compact-card .panel-state.ringing { color: var(--compact-ring); }
+  .compact-card .panel-state.playing { color: var(--compact-live); }
+  .compact-card .ring-badge { color: var(--compact-ring); background: var(--compact-ring-fill); }
+  .compact-card .placeholder { gap: 7px; color: #d7e3df; }
+  .compact-card .placeholder-text { font-size: 1em; }
+  .compact-card .panel-video-icon { --panel-icon-size: 24px; color: inherit; }
+  .compact-card .controls {
+    padding: 0; gap: 0;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.65fr) minmax(0, 1fr);
+  }
+  .compact-card .controls button.btn {
+    position: relative; box-sizing: border-box; min-height: 74px; gap: 3px; padding: 3px;
+    color: var(--compact-ink); background: transparent; border: 0; border-radius: 0;
+    font: inherit; font-weight: 650; white-space: normal; overflow-wrap: anywhere;
+  }
+  .compact-card .controls button + button::after {
+    content: ""; position: absolute; inset-block: 10px; inset-inline-start: 0; width: 1px; background: var(--compact-line);
+  }
+  .compact-card .live-btn .panel-icon { color: var(--compact-live); }
+  .compact-card .controls .ptt-btn:disabled { opacity: 1; color: var(--compact-muted); }
+  .compact-card .controls .ptt-btn.talking { color: var(--compact-live); background: var(--compact-mic-fill); }
+  .compact-card .controls .ptt-btn.connecting { color: var(--compact-ring); background: var(--compact-ring-fill); }
+  .compact-card .ptt-copy { display: flex; flex-direction: column; min-width: 0; }
+  .compact-card .ptt-btn.talking .ptt-copy { font-size: 13px; line-height: 1.25; }
+  .compact-card .ptt-btn.talking .ptt-label { font-weight: bolder; }
+  .compact-card .ptt-hint { margin-top: 2px; font-size: 12px; font-weight: 450; }
+  .compact-card .video-tools { bottom: 6px; right: 6px; gap: 4px; }
+  .compact-card .video-tools button {
+    box-sizing: border-box; width: 44px; height: 44px; --panel-icon-size: 18px;
+    background: rgb(16 23 22 / 78%); border: 1px solid rgb(255 255 255 / 32%); border-radius: 12px;
+  }
+  .compact-card .call-history { padding: 0 14px; border-top-color: var(--compact-line); }
+  .compact-card .history-summary {
+    display: flex; justify-content: space-between; align-items: center; min-height: 44px;
+    list-style: none; color: var(--compact-muted); font-size: 12px; line-height: 1.2; font-weight: 650;
+  }
+  .compact-card .history-summary::-webkit-details-marker { display: none; }
+  .compact-card .compact-history-icon { display: inline-flex; --mdc-icon-size: 16px; width: 16px; height: 16px; }
+  .compact-card .call-history[open] .compact-history-icon { transform: rotate(180deg); }
+  .compact-card .history-list:not(:empty) { padding-bottom: 10px; }
+  .compact-card :is(button.btn, summary):focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+  @container (min-width: 520px) {
+    .compact-card .header { min-height: 50px; padding-inline: 18px; }
+    .compact-card .name { font-size: 18px; }
+    .compact-card .controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) minmax(0, 1fr); }
+    .compact-card .controls button.btn { min-height: 58px; flex-direction: row; gap: 8px; }
+    .compact-card .ptt-copy { text-align: start; }
+    .compact-card .ptt-btn.talking .ptt-copy { font-size: 14px; }
+  }
 `;
 
 export class AbbWelcomeIntercomCard extends BaseElement {
@@ -1329,8 +1527,19 @@ export class AbbWelcomeIntercomCard extends BaseElement {
 
   setConfig(config) {
     validateCardConfig(config);
-    const isChange = !!this._config;
-    if (isChange) {
+    if (this._config) {
+      // Changing only the skin must not dispose a call, its microphone or a
+      // pending unlock. HA can hand back fresh copies of generic YAML options.
+      const prev = this._config;
+      const sameExceptSkin = Object.keys({ ...prev, ...config }).every((key) =>
+        key === "skin" || prev[key] === config[key] ||
+        (config[key] !== null && typeof config[key] === "object" &&
+          JSON.stringify(prev[key]) === JSON.stringify(config[key])));
+      if (sameExceptSkin) {
+        this._config = { ...config };
+        this._render();
+        return;
+      }
       this._closeCallHistory(true);
       if (this._machine) this._machine.dispose("config-changed");
       this._machine = null;
@@ -1342,7 +1551,8 @@ export class AbbWelcomeIntercomCard extends BaseElement {
   }
 
   getCardSize() {
-    return 5;
+    if (this._config?.skin === "compact") return 7;
+    return this._config?.skin === "panel" ? 8 : 5;
   }
 
   getGridOptions() {
@@ -1352,7 +1562,10 @@ export class AbbWelcomeIntercomCard extends BaseElement {
   static getConfigForm(hass) {
     const stringsFor = (context) => {
       const current = context?.hass || hass;
-      return FORM_STRINGS[pickLanguage(current?.language || current?.locale?.language)];
+      // HA calls getConfigForm() without arguments. Its document language is
+      // the active HA language even before the form callbacks receive hass.
+      return FORM_STRINGS[pickLanguage(current?.language || current?.locale?.language ||
+        globalThis.document?.documentElement?.lang)];
     };
     return {
       schema: [
@@ -1362,6 +1575,14 @@ export class AbbWelcomeIntercomCard extends BaseElement {
           selector: { entity: { domain: "camera", integration: "abb_welcome" } },
         },
         { name: "name", selector: { text: {} } },
+        {
+          name: "skin", default: "standard",
+          selector: { select: { mode: "dropdown", options: [
+            { value: "standard", label: "Standard" },
+            { value: "panel", label: stringsFor().panelOption },
+            { value: "compact", label: stringsFor().compactOption },
+          ] } },
+        },
         {
           name: "unlock_button",
           selector: { entity: { domain: "button" } },
@@ -1397,7 +1618,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     if (!camera && hass && hass.entities) {
       camera = Object.keys(hass.entities).find(isAbbCamera);
     }
-    const config = { camera: camera || "" };
+    const config = { camera: camera || "", skin: "standard" };
     if (camera) {
       const siblings = discoverSiblings(hass, camera);
       if (siblings.unlockButton) config.unlock_button = siblings.unlockButton;
@@ -2151,14 +2372,19 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     this._built = true;
     const root = this.attachShadow({ mode: "open" });
     root.innerHTML = `
-      <style>${CARD_CSS}</style>
+      <style>${CARD_CSS}${INTERCOM_SKIN_CSS}${PANEL_CSS}${COMPACT_CSS}</style>
       <ha-card>
         <div class="header">
           <span class="name"></span>
+          <span class="panel-state hidden" role="status">
+            <ha-icon class="panel-icon panel-bell-icon" aria-hidden="true"></ha-icon>
+            <span class="panel-state-label"></span>
+          </span>
         </div>
         <div class="media">
           <button class="placeholder" type="button" disabled>
             ${PLACEHOLDER_ICON_SVG}
+            <ha-icon class="panel-icon panel-video-icon" aria-hidden="true"></ha-icon>
             <span class="placeholder-text"></span>
           </button>
           <div class="overlay-top empty">
@@ -2167,8 +2393,8 @@ export class AbbWelcomeIntercomCard extends BaseElement {
           </div>
           <button class="btn play-btn hidden" type="button"></button>
           <div class="video-tools hidden">
-            <button class="fullscreen-btn" type="button"></button>
-            <button class="audio-btn" type="button" disabled></button>
+            <button class="fullscreen-btn" type="button"><ha-icon class="panel-icon panel-fullscreen-icon" aria-hidden="true"></ha-icon></button>
+            <button class="audio-btn" type="button" disabled><ha-icon class="panel-icon panel-audio-icon" aria-hidden="true"></ha-icon></button>
           </div>
           <div class="confirm-wrap hidden" role="group" aria-labelledby="confirm-label">
             <span class="confirm-label" id="confirm-label"></span>
@@ -2179,12 +2405,19 @@ export class AbbWelcomeIntercomCard extends BaseElement {
           </div>
         </div>
         <div class="controls">
-          <button class="btn live-btn" type="button"></button>
-          <button class="btn ptt-btn" type="button"></button>
-          <button class="btn unlock-btn" type="button"></button>
+          <button class="btn live-btn" type="button">
+            <ha-icon class="panel-icon panel-live-icon" aria-hidden="true"></ha-icon><span class="live-label"></span>
+          </button>
+          <button class="btn ptt-btn" type="button">
+            <ha-icon class="panel-icon panel-mic-icon" aria-hidden="true"></ha-icon>
+            <span class="ptt-copy"><span class="ptt-label"></span><span class="ptt-hint hidden"></span></span>
+          </button>
+          <button class="btn unlock-btn" type="button">
+            <ha-icon class="panel-icon panel-door-icon" aria-hidden="true"></ha-icon><span class="unlock-label"></span>
+          </button>
         </div>
         <details class="call-history hidden">
-          <summary class="history-summary"></summary>
+          <summary class="history-summary"><span class="history-label"></span><ha-icon class="compact-history-icon" icon="mdi:chevron-down" aria-hidden="true"></ha-icon></summary>
           <div class="history-controls">
             <button class="btn history-refresh" type="button"></button>
             <div class="history-photo-toggle">
@@ -2198,6 +2431,16 @@ export class AbbWelcomeIntercomCard extends BaseElement {
       </ha-card>
     `;
     this._refs = {
+      card: root.querySelector("ha-card"),
+      panelState: root.querySelector(".panel-state"),
+      panelStateLabel: root.querySelector(".panel-state-label"),
+      bellIcon: root.querySelector(".panel-bell-icon"),
+      videoIcon: root.querySelector(".panel-video-icon"),
+      liveIcon: root.querySelector(".panel-live-icon"),
+      micIcon: root.querySelector(".panel-mic-icon"),
+      doorIcon: root.querySelector(".panel-door-icon"),
+      audioIcon: root.querySelector(".panel-audio-icon"),
+      fullscreenIcon: root.querySelector(".panel-fullscreen-icon"),
       name: root.querySelector(".name"),
       ringBadge: root.querySelector(".ring-badge"),
       media: root.querySelector(".media"),
@@ -2206,18 +2449,22 @@ export class AbbWelcomeIntercomCard extends BaseElement {
       status: root.querySelector(".status"),
       overlayTop: root.querySelector(".overlay-top"),
       liveBtn: root.querySelector(".live-btn"),
+      liveLabel: root.querySelector(".live-label"),
       playBtn: root.querySelector(".play-btn"),
       audioBtn: root.querySelector(".audio-btn"),
       videoTools: root.querySelector(".video-tools"),
       fullscreenBtn: root.querySelector(".fullscreen-btn"),
       pttBtn: root.querySelector(".ptt-btn"),
+      pttLabel: root.querySelector(".ptt-label"),
+      pttHint: root.querySelector(".ptt-hint"),
       unlockBtn: root.querySelector(".unlock-btn"),
+      unlockLabel: root.querySelector(".unlock-label"),
       confirmWrap: root.querySelector(".confirm-wrap"),
       confirmLabel: root.querySelector(".confirm-label"),
       confirmYes: root.querySelector(".confirm-yes"),
       confirmNo: root.querySelector(".confirm-no"),
       history: root.querySelector(".call-history"),
-      historySummary: root.querySelector(".history-summary"),
+      historyLabel: root.querySelector(".history-label"),
       historyRefresh: root.querySelector(".history-refresh"),
       historyPhotoSwitch: root.querySelector(".history-photo-switch"),
       historyPhotoLabel: root.querySelector(".history-photo-label"),
@@ -2387,6 +2634,13 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     if (!this._built || !this._config) return;
     const s = this._strings;
     const refs = this._refs;
+    const panel = this._config.skin === "panel";
+    const compact = this._config.skin === "compact";
+    const intercomLayout = panel || compact;
+    const fullscreen = this._isFullscreen();
+    refs.card.classList.toggle("panel-card", panel);
+    refs.card.classList.toggle("compact-card", compact);
+    refs.panelState.classList.toggle("hidden", !intercomLayout || fullscreen);
     const stateObj =
       this._hass && this._hass.states && this._hass.states[this._config.camera];
 
@@ -2396,7 +2650,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
         (stateObj.attributes.friendly_name || this._config.camera)) ||
       s.name_default;
     refs.history.classList.toggle("hidden", typeof this._hass?.fetchWithAuth !== "function");
-    refs.historySummary.textContent = s.history;
+    refs.historyLabel.textContent = s.history;
     refs.historyRefresh.textContent = s.history_refresh;
     refs.historyPhotoLabel.textContent = s.history_photos;
     refs.historyPhotoSwitch.setAttribute("aria-label", s.history_photos);
@@ -2410,13 +2664,21 @@ export class AbbWelcomeIntercomCard extends BaseElement {
       this._config
     );
     const ringing = ringMatchesStation(ringState, stationId);
-    refs.ringBadge.classList.toggle("hidden", !ringing);
-    if (ringing) {
-      const station =
-        (ringState.attributes &&
-          (ringState.attributes.station_name || ringState.attributes.station)) ||
-        "";
-      refs.ringBadge.textContent = station ? `${s.ringing} · ${station}` : s.ringing;
+    // The header is outside the media element that enters fullscreen.
+    const showRingBadge = ringing && (!intercomLayout || fullscreen);
+    refs.ringBadge.classList.toggle("hidden", !showRingBadge);
+    const station = ringing && (ringState.attributes?.station_name || ringState.attributes?.station);
+    const ringLabel = station ? `${s.ringing} · ${station}` : s.ringing;
+    if (showRingBadge) refs.ringBadge.textContent = ringLabel;
+    if (intercomLayout) {
+      // The monitor, not subscription success or microphone activity, owns "Live".
+      const stateLabel = ringing ? ringLabel : !this._live ? s.panel_idle :
+        this._mediaState === "connecting" ? s.live_starting :
+        s[`panel_${this._mediaState}`] || s.panel_waiting;
+      if (refs.panelStateLabel.textContent !== stateLabel) refs.panelStateLabel.textContent = stateLabel;
+      refs.panelState.title = stateLabel;
+      refs.panelState.classList.toggle("ringing", ringing);
+      refs.panelState.classList.toggle("playing", !ringing && this._mediaState === "playing");
     }
 
     // The idle control starts live video and never shows a stale screenshot.
@@ -2425,11 +2687,12 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     refs.placeholder.disabled = !showPlaceholder || !this._hass || Boolean(this._live);
     if (showPlaceholder) {
       refs.placeholderText.textContent =
-        this._live === "starting" ? s.live_starting : s.idle_placeholder;
+        this._live === "starting" ? s.live_starting : intercomLayout ? s.panel_placeholder : s.idle_placeholder;
     }
 
     // live button
-    refs.liveBtn.textContent = this._live ? s.stop : s.live;
+    const liveLabel = this._live ? (intercomLayout ? s.panel_stop : s.stop) : (intercomLayout ? s.panel_start : s.live);
+    refs.liveLabel.textContent = liveLabel;
     refs.liveBtn.classList.toggle("stop", Boolean(this._live));
     refs.liveBtn.classList.toggle("active", this._mediaState === "playing");
     // A slow arm/signaling request must remain cancellable by the user.
@@ -2444,7 +2707,6 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     refs.audioBtn.setAttribute("aria-label", audioAction);
     refs.audioBtn.title = audioAction;
     refs.audioBtn.classList.toggle("active", this._audioUnmuted && !refs.audioBtn.disabled);
-    const fullscreen = this._isFullscreen();
     const fullscreenAction = fullscreen ? s.exit_fullscreen : s.fullscreen;
     refs.fullscreenBtn.setAttribute("aria-label", fullscreenAction);
     refs.fullscreenBtn.title = fullscreenAction;
@@ -2462,9 +2724,12 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     const hold = this._holdMode();
     // Short labels fit the fixed button; progress text goes to the video overlay.
     const talkActive = ["talking", "starting", "requesting_mic"].includes(machineState);
-    refs.pttBtn.textContent = talkActive
-      ? (hold ? s.release_to_stop : s.tap_to_stop)
-      : hold ? s.ptt : s.toggle_talk;
+    const showMicHint = intercomLayout && machineState === "talking";
+    const stopTalk = intercomLayout ? (hold ? s.panel_release_off : s.panel_tap_off)
+      : (hold ? s.release_to_stop : s.tap_to_stop);
+    refs.pttLabel.textContent = showMicHint ? s.panel_mic : talkActive ? stopTalk : hold ? s.ptt : s.toggle_talk;
+    refs.pttHint.textContent = showMicHint ? stopTalk : "";
+    refs.pttHint.classList.toggle("hidden", !showMicHint);
     refs.pttBtn.classList.toggle("talking", machineState === "talking");
     refs.pttBtn.classList.toggle(
       "connecting",
@@ -2474,6 +2739,15 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     refs.pttBtn.title = this._machine?.supportReason === "insecure-context"
       ? `${s.https_required}. ${s.https_details}`
       : "";
+    if (intercomLayout) {
+      refs.bellIcon.icon = "mdi:bell-ring";
+      refs.videoIcon.icon = "mdi:video";
+      refs.doorIcon.icon = "mdi:door-open";
+      refs.liveIcon.icon = this._live ? "mdi:stop" : "mdi:video";
+      refs.micIcon.icon = pttEnabled ? "mdi:microphone" : "mdi:microphone-off";
+      refs.audioIcon.icon = this._audioUnmuted && !refs.audioBtn.disabled ? "mdi:volume-high" : "mdi:volume-off";
+      refs.fullscreenIcon.icon = fullscreen ? "mdi:fullscreen-exit" : "mdi:fullscreen";
+    }
 
     // unlock
     const unlockEntity = this._hass ? this._unlockEntity() : "";
@@ -2490,7 +2764,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
       // Do not steal focus if the user moved elsewhere while unlock was busy.
       if (!focusStillHere) this._restoreUnlockFocus = false;
     }
-    refs.unlockBtn.textContent = s.unlock;
+    refs.unlockLabel.textContent = s.unlock;
     refs.unlockBtn.disabled =
       !unlockAvailable || !this._unlock || unlockState === "busy" || confirming;
     // Hidden only without any unlock target; an unavailable one stays in place.
@@ -2510,7 +2784,7 @@ export class AbbWelcomeIntercomCard extends BaseElement {
     const status = this._statusText();
     refs.status.textContent = status.text;
     refs.status.classList.toggle("error", status.error);
-    refs.overlayTop.classList.toggle("empty", !status.text && !ringing);
+    refs.overlayTop.classList.toggle("empty", !status.text && !showRingBadge);
   }
 }
 

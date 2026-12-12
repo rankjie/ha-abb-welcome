@@ -9,11 +9,11 @@ ringing indication, and a separately confirmed door unlock action. The expandabl
 The integration registers the card when an ABB config entry loads. Refresh the
 dashboard, add **ABB Welcome Intercom**, and choose an ABB camera. The editor
 offers an optional title, unlock button, ring sensor and station identifier,
-how the **Talk** button works (`talk_mode`), and whether Live starts with sound
-(`start_with_sound`).
+how the **Talk** button works (`talk_mode`), whether Live starts with sound
+(`start_with_sound`), and **Appearance** (**Aspetto** in Italian).
 The browser console logs the loaded card version.
 
-Home Assistant loads the card's module (about 2,500 lines of JavaScript) on
+Home Assistant loads the card's module on
 every dashboard page for every user while an ABB Welcome entry is loaded,
 whether or not a dashboard uses the card.
 
@@ -41,10 +41,29 @@ unlock_button: button.entry_unlock
 ring_sensor: binary_sensor.entry_ringing
 talk_mode: toggle        # or hold
 start_with_sound: true   # false starts Live muted
+skin: panel              # Panel; use compact for Compact, or omit for Standard
 ```
 
 Entity ids in the example are placeholders. Select entities from the local
 installation rather than copying them unchanged.
+
+## Appearance
+
+Choose **Standard**, **Panel** (**Pannello** in Italian), or **Compact**
+(**Compatta** in Italian) in the editor's **Appearance** dropdown.
+The choice applies only to this card. Standard is the default when `skin` is
+omitted. Panel uses `skin: panel`. Its dark buttons and amber icons are adapted
+from the design by [@HAREDCASA](https://github.com/HAREDCASA) in the
+[dashboard examples in PR #42](https://github.com/rankjie/ha-abb-welcome/pull/42).
+Panel is designed for both 320-pixel mobile widths and tablet layouts. It
+shows the ringing indicator in the header; Standard shows it over the video.
+Panel uses amber for an active microphone, while Standard uses green.
+Compact follows the active Home Assistant theme without a separate setting.
+It has an edge-to-edge 16:9 video area, a compact row of labelled controls and
+a wider central Talk button. It shows the ring
+indicator in the header and never displays a photo in standby. Video,
+microphone and hold-mode states remain visible in all appearances. The choice
+changes presentation only, not backend behavior or the actions performed.
 
 ## Live video and audio
 
@@ -55,8 +74,10 @@ connection, or playback is active.
 
 The card keeps a fixed layout: the video area is always 16:9 and the button
 row (**Live**, **Talk**, **Unlock**) never moves. Status messages, the ring
-badge and the unlock confirmation appear over the video instead of pushing the
-buttons down.
+badge (in Standard) and the unlock confirmation appear over the video instead
+of pushing the buttons down. In Panel and Compact, the ring indicator is in
+the header unless the card's video area is full screen, where it appears over
+the video.
 
 The video area reports these states in plain language:
 
@@ -115,8 +136,11 @@ Start Live before using **Talk**. `talk_mode` chooses how the button works:
   it, releasing outside the button, or moving keyboard focus away turns the
   microphone off.
 
-While the microphone is on, the button is green and reads **MIC ON** with
-**Tap to stop** or **Release to stop**. Turning it off detaches the track while
+While the microphone is on, Standard shows a green **MIC ON** button. Panel
+shows an amber **Microphone on** button; Compact highlights it with the theme's
+success color. Both
+show **Tap to turn off** or **Release to turn off**, depending on the selected
+mode. Turning it off detaches the track while
 the same live video and listening session continue. In both modes, leaving the
 page, hiding the document, disconnecting Home Assistant, or stopping Live also
 turns the microphone off. The microphone is not kept warm in the background.
