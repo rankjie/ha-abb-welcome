@@ -1,0 +1,153 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Scegli il tipo di dispositivo ABB Welcome",
+        "description": "Scegli **Gateway IP con interfaccia web** per un gateway ABB 83342/MRANGE con interfaccia di amministrazione web locale. Scegli **Posto interno gestito tramite app** per una stazione interna Wi-Fi M2240x/ASI22 o un pannello touch IP abbinato tramite l'app MyBuildings/Welcome.",
+        "data": {
+          "gateway_profile": "Tipo di dispositivo"
+        }
+      },
+      "credentials": {
+        "title": "Credenziali ABB Welcome",
+        "description": "Inserisci le credenziali richieste per il profilo {profile} selezionato. I dispositivi gestiti tramite app vengono verificati sulla porta SIP-TLS 5061 e non richiedono una password di amministrazione del gateway. Lascia vuoto il campo UUID del portale gateway per scegliere il dispositivo dal tuo account MyBuildings.{discovered_devices}{debug_report}",
+        "data": {
+          "abb_username": "Nome utente MyBuildings",
+          "abb_password": "Password MyBuildings",
+          "gateway_ip": "Indirizzo IP locale del dispositivo",
+          "gateway_password": "Password di amministrazione del gateway",
+          "gateway_uuid_override": "UUID del portale gateway (facoltativo)"
+        }
+      },
+      "pairing": {
+        "title": "Abbinamento con ABB Welcome"
+      },
+      "manual_authorize": {
+        "title": "Approva l'abbinamento sul gateway",
+        "description": "L'approvazione automatica non è riuscita, ma la richiesta di abbinamento è stata inviata correttamente e attende il tuo gateway. Completa manualmente l'approvazione:\n\n1. Apri https://{gateway_ip}/ in un browser e accedi come `admin`.\n2. Vai alla pagina **Portal / Portal Client**.\n3. Individua l'app in sospeso denominata:\n\n    **{client_name}**\n\n4. Attiva tutte le autorizzazioni per questa app, incluse **Conversation** (senza di essa le chiamate al citofono potrebbero non arrivare a Home Assistant) e **Surveillance**, quindi salva.\n5. Quando viene richiesto un codice di integrità, inserisci:\n\n    **{integrity_code}**\n\n6. Conferma / Approva nell'interfaccia del gateway.\n7. Fai clic su **Invia** qui sotto per continuare.\n\nHome Assistant attenderà fino a 5 minuti la conferma dell'abbinamento da parte del gateway.{debug_report}"
+      },
+      "app_authorize": {
+        "title": "In attesa del dispositivo",
+        "description": "Il dispositivo non ha ancora inviato la sua configurazione a Home Assistant.\n\n**Client:** {client_name}\n\n**Codice di integrità:** {integrity_code}\n\nSe la stazione interna elenca un'app in sospeso in **System Settings → APP Settings**, approvala lì. Mantieni questo client in MyBuildings e nell'app Welcome. Con **Invia** la richiesta di abbinamento viene inviata di nuovo con la stessa identità e il sistema attende altri 90 secondi.{debug_report}"
+      },
+      "poll_acl": {
+        "title": "In attesa della conferma dell'abbinamento"
+      },
+      "pending_pairing": {
+        "title": "Ripristina un abbinamento non completato",
+        "description": "Home Assistant ha salvato una richiesta di abbinamento per un dispositivo gestito tramite app. Riprendere significa inviare di nuovo la richiesta di abbinamento con il certificato salvato e attendere la configurazione del dispositivo; non viene creato un nuovo client MyBuildings.\n\n**Client:** {client_name}\n\n**Codice di integrità:** {integrity_code}\n\nScegli **Riprendi l'abbinamento salvato** a meno che questo client non sia già stato rimosso dall'elenco dei client Welcome e da MyBuildings.",
+        "data": {
+          "pending_pairing_action": "Azione di ripristino"
+        }
+      },
+      "discard_pending_pairing": {
+        "title": "Eliminare l'abbinamento salvato?",
+        "description": "Questa operazione elimina in modo permanente la chiave e il certificato di Home Assistant salvati. Il client associato non potrà essere recuperato in seguito. Prima rimuovi o disabbina quel client dalla gestione client ufficiale dell'app Welcome e da MyBuildings, poi fai clic su **Invia** per confermare."
+      },
+      "pending_pairing_invalid": {
+        "title": "L'abbinamento salvato non può essere ripristinato",
+        "description": "L'identità di abbinamento salvata non è leggibile oppure appartiene a una versione di archiviazione non supportata. Il suo contenuto non è stato registrato. Rimuovi il client Home Assistant orfano dalla gestione client ufficiale dell'app Welcome e da MyBuildings, poi fai clic su **Invia** per cancellare lo stato non utilizzabile e ricominciare."
+      },
+      "confirm": {
+        "title": "Conferma la configurazione",
+        "description": "Abbinamento completato.\n\nUtente SIP: `{sip_username}@{sip_domain}`\nPorte rilevate ({door_count}):\n\n{door_names}{opener_code_hint}{permission_hint}",
+        "data": {
+          "dtmf_unlock_code": "Codice di apertura della porta",
+          "dtmf_second_lock_code": "Codice di apertura della seconda serratura"
+        }
+      }
+    },
+    "progress": {
+      "pairing_gateway_uuid": "Verifica dell'UUID del portale gateway in corso…",
+      "pairing_certificate": "Richiesta di un certificato client a MyBuildings in corso…",
+      "pairing_discovery": "Ricerca del dispositivo nel tuo account MyBuildings in corso…",
+      "pairing_connect": "Invio della richiesta di abbinamento al gateway tramite MyBuildings in corso…",
+      "pairing_approve": "Approvazione della richiesta di abbinamento nell'interfaccia web del gateway in corso…",
+      "poll_acl": "In attesa che il gateway confermi l'abbinamento (tentativo {attempt} di {attempts}).\n\n**Client:** {client_name}\n\n**Codice di integrità:** {integrity_code}\n\nL'operazione può richiedere alcuni minuti. In caso di errore verrà mostrato un report di debug che puoi copiare in una segnalazione."
+    },
+    "error": {
+      "cannot_connect": "Impossibile raggiungere l'interfaccia web del gateway sulla porta HTTPS 443. Verifica l'indirizzo IP e che Home Assistant si trovi sulla stessa rete.",
+      "sip_tls_unavailable": "Impossibile raggiungere la porta SIP-TLS 5061 del dispositivo gestito tramite app. Verifica l'indirizzo IP, il Wi-Fi del dispositivo e il routing di rete.",
+      "invalid_auth": "Credenziali del portale non valide.",
+      "gateway_admin_auth_failed": "La password di amministrazione del gateway è errata (l'accesso a https://gateway-ip/ come `admin` non è riuscito).",
+      "gateway_web_admin_missing": "Questo dispositivo non dispone di un'interfaccia web di amministrazione del gateway IP (la sua pagina di accesso ha restituito 404), quindi il tipo di dispositivo con interfaccia web non può abbinarsi a esso. Questo tipo di dispositivo supporta solo il gateway IP 83342.",
+      "no_pending_app": "Il gateway non ha rilevato la nostra richiesta di abbinamento. Riprova oppure verifica che l'account del portale sia collegato a questo gateway.",
+      "integrity_code_rejected": "Il gateway ha rifiutato il codice di integrità calcolato. Apri una segnalazione indicando la versione del firmware del gateway.",
+      "gateway_admin_failed": "La comunicazione con l'interfaccia CGI di amministrazione del gateway non è riuscita. Consulta il report di debug qui sotto.",
+      "gateway_op6_failed": "Né il gateway né MyBuildings hanno segnalato l'UUID del portale di questo gateway. Compila il campo facoltativo \"UUID del portale gateway\" e riprova.",
+      "invalid_uuid": "L'UUID del portale gateway deve avere il formato 8d24f178-9c41-4aed-97e1-6008bb6aef82 (8-4-4-4-12 cifre esadecimali). Lascia vuoto il campo per il rilevamento automatico.",
+      "invalid_profile": "Scegli uno dei tipi di dispositivo supportati.",
+      "acl_timeout_retry": "Il dispositivo non ha ancora inviato alcuna configurazione.",
+      "unknown": "Errore imprevisto. Consulta il report di debug qui sotto.",
+      "resend_failed": "Impossibile inviare di nuovo la richiesta di abbinamento. Consulta il report di debug qui sotto.",
+      "device_not_found": "Nessun gateway IP o stazione interna Wi-Fi è visibile a questo account MyBuildings. Inserisci l'UUID del portale gateway del dispositivo oppure verifica che il dispositivo appartenga a questo account.",
+      "device_choice_required": "Più dispositivi appartengono a questo account MyBuildings. Inserisci l'UUID del portale gateway di quello da abbinare, scegliendolo dall'elenco qui sopra.",
+      "invalid_dtmf_code": "Usa al massimo 16 caratteri DTMF: 0-9, A-D, * e #."
+    },
+    "abort": {
+      "already_configured": "Questo gateway è già configurato.",
+      "acl_timeout": "Dopo l'abbinamento il gateway non ha inviato una configurazione. Riprova.{debug_report}",
+      "acl_parse_failed": "Il gateway ha inviato una configurazione, ma non è stato possibile analizzarla.{debug_report}",
+      "pending_storage_failed": "Home Assistant non è riuscito a salvare o eliminare in modo sicuro l'identità di abbinamento in sospeso. Non avviare un nuovo abbinamento; verifica lo stato dell'archiviazione e dei log di Home Assistant.{debug_report}",
+      "unknown": "Errore imprevisto durante l'interrogazione ACL.{debug_report}",
+      "acl_revoked": "Il dispositivo ha rifiutato questo client di Home Assistant. Ricomincia la configurazione; per un dispositivo gestito tramite app, scegli Elimina per creare un nuovo client.{debug_report}",
+      "client_rejected": "MyBuildings non accetta più questo client di Home Assistant; potrebbe essere stato rimosso. Ricomincia la configurazione; per un dispositivo gestito tramite app, scegli Elimina per creare un nuovo client.{debug_report}",
+      "saved_device_not_listed": "L'abbinamento salvato fa riferimento a un dispositivo che non si trova in questo account MyBuildings. Ricomincia la configurazione, scegli Elimina e inserisci l'UUID del portale gateway del dispositivo da abbinare.{discovered_devices}{debug_report}"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Opzioni ABB Welcome",
+        "description": "Comportamento di sblocco della porta e endpoint RTSP sulla LAN usato da Scrypted/HomeKit. Sui dispositivi gestiti tramite app, la modalità Hybrid richiede di selezionare esplicitamente la porta predefinita del pannello fisico. Home Assistant non può rilevare questa impostazione. Una serratura con codice di apertura ignora la strategia di sblocco.",
+        "data": {
+          "unlock_strategy": "Strategia di sblocco",
+          "default_unlock_station_id": "Porta predefinita fisica per il percorso rapido Hybrid",
+          "dtmf_unlock_code": "Codice di apertura della porta (SIP INFO)",
+          "dtmf_second_lock_code": "Codice di apertura della seconda serratura (SIP INFO)",
+          "lan_rtsp_proxy": "Trasmetti i flussi video alla LAN tramite RTSP (Scrypted/HomeKit)",
+          "lan_rtsp_host": "Host LAN di Home Assistant pubblicizzato (vuoto = automatico)",
+          "lan_rtsp_port": "Porta preferita del proxy RTSP sulla LAN",
+          "allow_pickup": "Consenti di rispondere dai flussi",
+          "ring_video_size": "Dimensione video ricavata da una stazione che squilla",
+          "camera_still_image": "Mostra l'ultimo screenshot della stazione come immagine fissa della telecamera"
+        }
+      }
+    },
+    "error": {
+      "fast_multi_door_unsupported": "La modalità Fast non può indirizzare in modo sicuro una porta specifica su un dispositivo gestito tramite app con più porte. Usa Standard, oppure Hybrid con la porta fisica predefinita selezionata.",
+      "invalid_default_unlock_station": "Seleziona la porta configurata come predefinita del pannello interno fisico prima di abilitare Hybrid.",
+      "invalid_dtmf_code": "Usa al massimo 16 caratteri DTMF: 0-9, A-D, * e #."
+    }
+  },
+  "selector": {
+    "gateway_profile": {
+      "options": {
+        "web_admin": "Gateway IP con interfaccia web (83342 / MRANGE)",
+        "app_managed": "Posto interno gestito tramite app (M2240x / ASI22, touch IP)"
+      }
+    },
+    "pending_pairing_action": {
+      "options": {
+        "resume": "Riprendi l'abbinamento salvato",
+        "discard": "Elimina l'abbinamento salvato"
+      }
+    },
+    "unlock_strategy": {
+      "options": {
+        "hybrid": "Hybrid (porta fisica predefinita per app; prima porta dell'interfaccia web)",
+        "fast": "Fast (sempre MESSAGE semplice) — latenza minima, potrebbe non funzionare ovunque",
+        "standard": "Standard (sempre INVITE per primo) — predefinita per dispositivi gestiti tramite app"
+      }
+    },
+    "ring_video_size": {
+      "options": {
+        "first": "Prima dimensione offerta dalla stazione",
+        "352x288": "352 × 288",
+        "640x480": "640 × 480",
+        "1024x600": "1024 × 600",
+        "1280x720": "1280 × 720"
+      }
+    }
+  }
+}
