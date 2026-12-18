@@ -410,6 +410,10 @@ def _setup_smartap_camera(
     camera._attr_name = None
     # The local API's door button opens without answering the call.
     camera._unlock_unique_id = f"{station.serial}_open_door"
+    camera._ring_only_message = (
+        "This camera shows the door station only while it rings: the Smart "
+        "Access Point cannot be called for video."
+    )
     async_add_entities([camera])
 
 
@@ -895,6 +899,8 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
     _ring_frame_replaces: str | None = None
     # Unique id of the door button when it is not the gateway's station button.
     _unlock_unique_id: str | None = None
+    # Why a ring-only door refuses a stream, when not for its indoor station.
+    _ring_only_message: str | None = None
 
     def __init__(
         self,
@@ -1604,6 +1610,8 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         self._on_armed_changed()
 
     def _stream_refused_message(self) -> str:
+        if self._ring_only and self._ring_only_message is not None:
+            return self._ring_only_message
         if self._ring_only:
             return (
                 "This door streams only while it rings or during its call: "

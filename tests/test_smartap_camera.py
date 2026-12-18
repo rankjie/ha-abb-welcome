@@ -108,7 +108,11 @@ class TestSmartApCamera(unittest.TestCase):
 
         self.assertTrue(cam._ring_only)
         self.assertFalse(cam._stream_allowed())
-        self.assertIn("only while it rings", cam._stream_refused_message())
+        message = cam._stream_refused_message()
+        self.assertIn("only while it rings", message)
+        # Not the gateway text about an indoor station refusing the call.
+        self.assertIn("Smart Access Point", message)
+        self.assertNotIn("indoor station", message)
 
         calls.add("0010101")
         self.assertTrue(cam._stream_allowed())
