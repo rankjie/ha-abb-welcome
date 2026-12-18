@@ -551,6 +551,52 @@ class SmartApRingingSensor(_SmartApEntity, BinarySensorEntity):
         await super().async_will_remove_from_hass()
 
 
+class SmartApRingInProgressSensor(_SmartApEntity, BinarySensorEntity):
+    """On from a SIP ring until that call stops ringing for Home Assistant."""
+
+    _attr_name = "Ring in progress"
+    _attr_icon = "mdi:bell-ring-outline"
+    _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
+
+    def __init__(self, entry: ConfigEntry, station: OutdoorStation) -> None:
+        super().__init__(entry, station)
+        # Not ``_ringing``: the intercom card picks the ring sensor by that end.
+        self._attr_unique_id = f"{station.serial}_ring_in_progress"
+        self._attr_is_on = False
+        self._details: dict[str, object] = {}
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return dict(self._details)
+
+    async def async_added_to_hass(self) -> None:
+        await self._async_listen_rings()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                signal_sip_ring_end(self._entry.entry_id),
+                self._handle_sip_ring_end,
+            )
+        )
+
+    @callback
+    def _ring(self, details: dict[str, object], source: str) -> None:
+        # The API's report comes after the call, so it never starts a ring here.
+        if source != "smartap_sip":
+            return
+        self._details = {**details, "ring_status": "ringing"}
+        self._attr_is_on = True
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_sip_ring_end(self, call_id: str, status: str) -> None:
+        if self._details.get("call_id") != call_id:
+            return
+        self._details["ring_status"] = status
+        self._attr_is_on = False
+        self.async_write_ha_state()
+
+
 class SmartApDoorbellEvent(_SmartApEntity, EventEntity):
     """Doorbell event per ring; also fires ``abb_welcome_ring`` on the bus."""
 
@@ -596,6 +642,8 @@ async def async_setup_smartap_binary_sensors(
             entities.append(SmartApLockSensor(entry, station))
         if station.call_path is not None or entry.runtime_data.sip_listener is not None:
             entities.append(SmartApRingingSensor(entry, station))
+        if entry.runtime_data.sip_listener is not None:
+            entities.append(SmartApRingInProgressSensor(entry, station))
     async_add_entities(entities)
 
 

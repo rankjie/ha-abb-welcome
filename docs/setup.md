@@ -148,7 +148,13 @@ Each assigned outdoor station becomes a device with:
 - a **Doorbell** event entity. Each ring also fires `abb_welcome_ring` with
   `station_id` set to the station's serial number and `source` set to
   `smartap_sip` (SIP ring) or `smartap_local_api` (local API report),
-- with a SIP account, a **camera** that shows the station while it rings.
+- with a SIP account, a **camera** that shows the station while it rings,
+- with a SIP account, a **Ring in progress** sensor that stays on from the
+  ring until it stops ringing, whether another device answered or the ring
+  timed out. Its `ring_status` attribute then says `cancelled` when the Smart
+  AP ended the ring, or `expired` if no end arrived in time.
+  Use it to clear a notification when the ring is over; the **Ringing**
+  sensor stays the one the intercom card reads.
 
 There is no call history in this profile. The second lock (`is_secondlock`)
 is not supported yet. IP actuators cannot be assigned to an API user on

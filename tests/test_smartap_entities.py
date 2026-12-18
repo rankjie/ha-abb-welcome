@@ -531,5 +531,56 @@ class TestRingingSensor(unittest.TestCase):
         )
 
 
+class TestRingInProgressSensor(unittest.TestCase):
+    def setUp(self) -> None:
+        self.entry = _entry()
+        self.entry.runtime_data = types.SimpleNamespace(
+            connected=True, stations=[_station()], sip_listener=object()
+        )
+        self.sensor = entities.SmartApRingInProgressSensor(self.entry, _station())
+        self.sensor.hass = object()
+        self.enterContext(mock.patch.object(
+            entities.SmartApRingInProgressSensor, "async_write_ha_state", create=True
+        ))
+
+    def _added(self) -> list:
+        added: list = []
+        asyncio.run(entities.async_setup_smartap_binary_sensors(
+            object(), self.entry, added.extend
+        ))
+        return [type(entity).__name__ for entity in added]
+
+    def test_it_stays_on_until_its_own_call_ends(self) -> None:
+        self.sensor._handle_sip_ring(
+            _SERIAL, {"caller_user": "0010101", "call_id": "call-2"}
+        )
+        self.assertTrue(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes["ring_status"], "ringing")
+
+        self.sensor._handle_sip_ring_end("call-1", "cancelled")
+        self.assertTrue(self.sensor._attr_is_on)
+
+        self.sensor._handle_sip_ring_end("call-2", "cancelled")
+        self.assertFalse(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes, {
+            "caller_user": "0010101",
+            "call_id": "call-2",
+            "ring_status": "cancelled",
+        })
+
+    def test_the_api_report_after_a_call_does_not_turn_it_on(self) -> None:
+        self.sensor._ring({"status": 0}, "smartap_local_api")
+        self.assertFalse(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes, {})
+
+    def test_its_unique_id_does_not_look_like_the_cards_ring_sensor(self) -> None:
+        self.assertFalse(self.sensor._attr_unique_id.endswith("_ringing"))
+
+    def test_only_an_entry_with_sip_gets_it(self) -> None:
+        self.assertIn("SmartApRingInProgressSensor", self._added())
+        self.entry.runtime_data.sip_listener = None
+        self.assertNotIn("SmartApRingInProgressSensor", self._added())
+
+
 if __name__ == "__main__":
     unittest.main()
