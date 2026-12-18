@@ -36,6 +36,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up ABB Welcome event entities from a config entry."""
+    from .smartap import is_smartap_entry
+
+    if is_smartap_entry(entry.data):
+        from .smartap_entities import async_setup_smartap_events
+
+        await async_setup_smartap_events(hass, entry, async_add_entities)
+        return
     data = hass.data[DOMAIN][entry.entry_id]
     coordinator: ABBWelcomeCoordinator = data.get("coordinator")
     gateway_uuid = entry.data.get("gateway_uuid", "unknown")

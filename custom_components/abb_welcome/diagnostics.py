@@ -12,6 +12,7 @@ from .const import (
     DEFAULT_PORTAL_URL,
     DOMAIN,
     GATEWAY_PROFILE_APP_MANAGED,
+    GATEWAY_PROFILE_SMARTAP_LOCAL,
     gateway_profile,
 )
 from .portal import read_pairing_diagnostics
@@ -53,6 +54,10 @@ SENSITIVE_KEYS = {
     "sip_domain",
     "sip_password",
     "sip_username",
+    "smartap_password",
+    "smartap_sip_password",
+    "smartap_sip_username",
+    "smartap_username",
     "source",
     "station",
     "station_id",
@@ -135,6 +140,19 @@ async def async_get_config_entry_diagnostics(
         "options": _redact(options),
         "coordinator": coordinator_info,
     }
+    if gateway_profile(data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+        runtime = getattr(entry, "runtime_data", None)
+        if runtime is not None:
+            report["smartap"] = {
+                "connected": runtime.connected,
+                "firmware": runtime.firmware,
+                "outdoor_stations": len(runtime.stations),
+                "sip_state": (
+                    runtime.sip_listener.state
+                    if runtime.sip_listener is not None
+                    else "not_configured"
+                ),
+            }
     if gateway_profile(data) == GATEWAY_PROFILE_APP_MANAGED:
         report["pairing_acl"] = await hass.async_add_executor_job(
             read_pairing_diagnostics,

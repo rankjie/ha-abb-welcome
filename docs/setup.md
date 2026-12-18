@@ -8,6 +8,10 @@ The short version is in the [README](../README.md#set-up). This page has the det
 - **App-managed indoor station (M2240x / ASI22, IP touch)** uses SIP-TLS port
   5061 and MyBuildings app pairing; it never contacts port 443
   or asks for a gateway admin password.
+- **Smart Access Point (local API)** talks MQTT to the Smart Access Point on
+  your network. It needs no MyBuildings account and gives ring detection and
+  door opening; with an optional SIP account also real-time rings and a live
+  picture while it rings. See [Smart Access Point local API](#smart-access-point-local-api).
 
 ## What to enter
 
@@ -115,6 +119,121 @@ Before relying on several doors, check that each physical door creates its own
 `Door (<station_id>)` entity (or emits an `abb_welcome_ring` event with its own
 `station_id`): each must ring with a distinct SIP user.
 
+## Smart Access Point local API
+
+A Welcome IP Smart Access Point (firmware 6.36 or newer) has a local MQTT API.
+This profile uses it instead of MyBuildings. A SIP account on the Smart AP is
+optional and adds real-time rings and a camera (see
+[Real-time rings over SIP](#real-time-rings-over-sip)).
+
+On the Smart Access Point:
+
+1. Under **Preferences → Connections & APIs → Local API & SIP configuration**,
+   turn on **Enable local API and SIP connections**.
+2. In the user management, create a user with **API access**.
+3. Assign the outdoor stations to that user. The API lists only assigned devices.
+
+In Home Assistant, choose **Smart Access Point (local API)** and enter the Smart
+AP's IP address, port **1883**, and the API user's name and password. The name
+is stored in lower case: the Smart AP rejects any other spelling at login.
+Port 8883 needs a client certificate signed by the Smart AP's own CA; the
+certificate you can download from the Smart AP is only that CA and is not
+enough, so this profile does not use TLS. Use it on a trusted network.
+
+Each assigned outdoor station becomes a device with:
+
+- an **Open door** button for the default lock,
+- a **Door lock** sensor, on while the lock is released,
+- a **Ringing** sensor that turns on for five seconds per ring,
+- a **Doorbell** event entity. Each ring also fires `abb_welcome_ring` with
+  `station_id` set to the station's serial number and `source` set to
+  `smartap_sip` (SIP ring) or `smartap_local_api` (local API report),
+- with a SIP account, a **camera** that shows the station while it rings.
+
+There is no call history in this profile. The second lock (`is_secondlock`)
+is not supported yet. IP actuators cannot be assigned to an API user on
+V6.68, so the local API does not list them.
+
+### Real-time rings over SIP
+
+The local API reports a call only when it has **ended** (hung up or timed
+out), once per call and with the same content whether it was answered or
+not. Checked on V6.68. Without SIP, the Ringing sensor and the Doorbell
+event therefore fire up to about 30 seconds after the bell was pressed.
+
+For rings at the moment the bell is pressed, add a SIP account. Home
+Assistant then registers on the Smart AP's SIP server as one more device of
+that account. It never answers on its own, so every other device keeps
+ringing.
+
+On the Smart Access Point:
+
+1. Under **Local API & SIP configuration**, enable the SIP server with SIP
+   protocol **UDP** and media protocol **RTP**, then **Transfer settings to
+   all devices**. Forwarding from an indoor station only supports UDP and
+   RTP.
+2. Under **Create and manage SIP accounts**, create an account for the
+   forwarding target, for example `0010102`. Do not use the indoor station's
+   own account (for example `0010101`).
+3. In the settings of the indoor station that rings, set **SIP mode
+   settings** to **Forward call to a SIP client** with that account as the
+   forward target. The Smart AP offers this only for some indoor stations; it
+   was checked with an IP touch. Outdoor stations other than the IP touch 5
+   and IP pushbutton outdoor stations have no SIP mode.
+
+In Home Assistant, enter the account and its password in the Smart Access
+Point entry's **Configure** dialog (or when adding the entry). Home
+Assistant registers over **TCP** on port 5060, next to the UDP devices.
+
+Several devices can register on the same account; the Smart AP rings all
+of them and sends them video before the call is answered. Two IQTouch panels
+and Home Assistant on one account were checked this way.
+
+With the SIP account set, the outdoor station also gets a **camera**. It
+shows the station only while it rings: opening it takes the call's video in
+early media (`183 Session Progress`), as the panels do, and never answers,
+so the other devices keep ringing until the call ends after about 30
+seconds. The Smart AP sends no audio before the call is answered. Talking
+from Home Assistant answers the call. Outside a ring the camera has no
+picture, because the Smart AP cannot be called for video. Checked on V6.68
+with two IQTouch panels and an IP touch ringing at the same time.
+
+The camera names the station's **Open door** button as its unlock button
+(`unlock_button_entity_id`). The intercom card's **Unlock** therefore opens
+the door over the local API, without answering the call, and the card finds
+the station's **Ringing** sensor on its own. A Smart AP entry does not start
+the LAN RTSP proxy yet (`lan_rtsp_url` stays empty), so Scrypted does not
+discover this camera's video.
+
+The forwarded call comes from the indoor station, not from the outdoor
+station that was pressed. With one outdoor station the ring is assigned to
+it; with several, the SIP ring cannot be assigned yet and only the local
+API's end-of-call report is used.
+
+### Changed password or address
+
+- **API password.** When the Smart AP rejects the API user's password, at
+  start or after it was changed on the Smart AP, Home Assistant stops signing
+  in and asks for the new one under **Settings → Devices & services**
+  (*Reauthentication required*). The new password is checked against the
+  Smart AP before it is saved.
+- **Address, port or API user.** Use **Reconfigure** in the entry's menu
+  (Home Assistant 2024.4 or newer). The settings are checked against the
+  Smart AP, and only the same Smart AP is accepted; add another one as a new
+  entry. An empty password field keeps the stored password.
+- **SIP account.** When the SIP server rejects the account or its password,
+  Home Assistant stops signing in and raises a repair. Enter the account
+  again in the entry's **Configure** dialog. The local API keeps working in
+  the meantime; rings then arrive only when a call has ended.
+
+API topics, all below `wipapi/<user>/`:
+
+| Purpose | Publish | Response |
+|---|---|---|
+| Model | `configuration/query` (empty) | `configuration/response` |
+| Write a datapoint | `datapoint/set` | `datapoint/response` |
+| Changes | `heartbeat` (empty, at least every 30 s) | `notification` |
+
 ## Busch-Jaeger IP touch 7
 
 For a **Busch-Jaeger IP touch 7** (firmware 3.08) with a Smart Access Point
@@ -157,5 +276,11 @@ unknown permission leaves the grant unconfirmed.
   Smart Access Point V6.66 with one **H81381P1-S-03** outdoor station. Validated
   by its owner with app pairing, ring detection, live video and unlocking the
   primary lock with the door opener code.
+- **ABB/Busch-Jaeger Smart Access Point Pro** (D04011), firmware V6.68, with one
+  **H81381P1-S-03** outdoor station, local API profile. Model read, ring
+  notification and door opening checked on the device. With an IP touch
+  forwarding its calls to a SIP account: real-time rings, the camera's live
+  picture while it rings (two IQTouch panels and the IP touch kept ringing and
+  showing video) and opening the door from the camera's unlock button.
 
 Reports for other models and firmware versions are welcome.
