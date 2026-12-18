@@ -93,6 +93,26 @@ class TestSmartApCamera(unittest.TestCase):
         self.assertEqual(cam._station_id(), "0010101")
         self.assertEqual(cam._coordinator.session._door.station_id, "0010101")
 
+    def test_the_stream_is_open_only_during_the_station_s_own_call(self) -> None:
+        streaming_state = _load_submodule("streaming_state")
+        entry = _entry()
+        (cam,) = self._setup(entry)
+        calls: set[str] = set()
+        self.hass.data[self.camera.DOMAIN] = {entry.entry_id: {
+            "sip_listener": types.SimpleNamespace(has_call_with_station=calls.__contains__),
+        }}
+        entry.runtime_data.camera_door.station_id = "0010101"
+        # A live view from the card arms the station also outside a ring.
+        streaming_state.acquire_live(self.hass, entry.entry_id, "0010101", "viewer")
+        self.addCleanup(streaming_state.disarm, self.hass, entry.entry_id)
+
+        self.assertTrue(cam._ring_only)
+        self.assertFalse(cam._stream_allowed())
+        self.assertIn("only while it rings", cam._stream_refused_message())
+
+        calls.add("0010101")
+        self.assertTrue(cam._stream_allowed())
+
     def test_no_camera_without_a_sip_account(self) -> None:
         self.assertEqual(self._setup(_entry(sip=False)), [])
 

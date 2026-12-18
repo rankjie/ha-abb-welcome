@@ -542,17 +542,19 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             username = str(user_input[CONF_SMARTAP_USERNAME]).strip().lower()
             password = str(user_input[CONF_SMARTAP_PASSWORD])
             try:
+                if not host:
+                    raise SmartApError("empty host")
                 config = await self.hass.async_add_executor_job(
                     fetch_configuration, host, port, username, password
                 )
             except SmartApAuthError:
-                errors["base"] = "invalid_auth"
+                errors["base"] = "smartap_invalid_auth"
             except SmartApError:
-                errors["base"] = "cannot_connect"
+                errors["base"] = "smartap_cannot_connect"
             else:
                 serial = smartap_serial(config)
                 if not serial:
-                    errors["base"] = "cannot_connect"
+                    errors["base"] = "smartap_cannot_connect"
                 else:
                     await self.async_set_unique_id(serial)
                     self._abort_if_unique_id_configured()
@@ -1441,14 +1443,17 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
 
-    def _async_step_smartap_sip(self, user_input: dict | None) -> ConfigFlowResult:
+    async def async_step_smartap(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
         """The only option of a Smart AP entry: its SIP account for rings."""
         current = {**self._entry.data, **self._entry.options}
         if user_input is not None:
             username = str(user_input.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
             password = str(user_input.get(CONF_SMARTAP_SIP_PASSWORD) or "")
-            if username and not password:
-                # An empty password field keeps the stored one.
+            stored = str(current.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
+            if username and not password and username == stored:
+                # An empty password field keeps the one of the same account.
                 password = str(current.get(CONF_SMARTAP_SIP_PASSWORD) or "")
             return self.async_create_entry(
                 title="",
@@ -1458,7 +1463,7 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
                 },
             )
         return self.async_show_form(
-            step_id="init",
+            step_id="smartap",
             data_schema=self.add_suggested_values_to_schema(
                 STEP_SMARTAP_SIP_SCHEMA,
                 {CONF_SMARTAP_SIP_USERNAME: current.get(CONF_SMARTAP_SIP_USERNAME, "")},
@@ -1467,7 +1472,7 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
         if gateway_profile(self._entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
-            return self._async_step_smartap_sip(user_input)
+            return await self.async_step_smartap()
         errors: dict[str, str] = {}
         is_app_managed = (
             gateway_profile(self._entry.data) == GATEWAY_PROFILE_APP_MANAGED

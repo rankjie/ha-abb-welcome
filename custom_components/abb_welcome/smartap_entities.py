@@ -1,17 +1,16 @@
 """Home Assistant side of the Smart Access Point local API profile.
 
-The runtime lives in ``entry.runtime_data``. The ``hass.data[DOMAIN]`` bucket
-only carries what the shared camera code reads: the SIP listener and the
-streaming gates, so a camera can preview the ring.
+The runtime lives in ``entry.runtime_data``. An entry with a SIP account also
+gets a ``hass.data[DOMAIN]`` bucket with what the shared camera code reads:
+the SIP listener and the streaming gates, so a camera can preview the ring.
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
-import logging
 import time
 from typing import Any
 
@@ -24,7 +23,11 @@ from homeassistant.components.event import EventDeviceClass, EventEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.exceptions import (
+    ConfigEntryError,
+    ConfigEntryNotReady,
+    HomeAssistantError,
+)
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
@@ -39,11 +42,11 @@ from .const import (
     CONF_GATEWAY_IP,
     CONF_SMARTAP_PASSWORD,
     CONF_SMARTAP_PORT,
-    CONF_SMARTAP_SIP_PASSWORD,
-    CONF_SMARTAP_SIP_USERNAME,
     CONF_SMARTAP_USERNAME,
     DOMAIN,
 )
+from .door_call import signal_door_call
+from .redaction import get_redacting_logger
 from .streaming_state import (
     ARM_REASON_RING,
     RING_ARM_SECONDS,
@@ -63,11 +66,12 @@ from .smartap import (
     call_details,
     lock_released,
     outdoor_stations,
+    sip_credentials,
     sip_ring_station,
     smartap_firmware,
 )
 
-_LOGGER = logging.getLogger(__name__)
+_LOGGER = get_redacting_logger(__name__)
 
 SMARTAP_PLATFORMS = [
     Platform.BINARY_SENSOR,
@@ -87,8 +91,6 @@ class SmartApRuntime:
     stations: list[OutdoorStation]
     firmware: str = ""
     connected: bool = False
-    first_config: asyncio.Future | None = None
-    unsubscribers: list[Any] = field(default_factory=list)
     # Set when a SIP account is configured: rings then come from SIP, and the
     # API's call notification (sent only when the call ends) is not a ring.
     sip_listener: Any = None
@@ -108,13 +110,16 @@ def signal_sip_ring(entry_id: str) -> str:
     return f"{DOMAIN}_smartap_sip_ring_{entry_id}"
 
 
-def _sip_credentials(entry: ConfigEntry) -> tuple[str, str] | None:
-    """SIP account from the options (set later) or the setup data."""
-    for source in (entry.options, entry.data):
-        username = str(source.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
-        if username:
-            return username, str(source.get(CONF_SMARTAP_SIP_PASSWORD) or "")
-    return None
+def signal_sip_ring_end(entry_id: str) -> str:
+    return f"{DOMAIN}_smartap_sip_ring_end_{entry_id}"
+
+
+class _LoginRefused(Exception):
+    """The Smart AP refused the MQTT login; ``auth`` = wrong user or password."""
+
+    def __init__(self, auth: bool) -> None:
+        super().__init__("login refused")
+        self.auth = auth
 
 
 async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -149,6 +154,12 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
             runtime.connected = up
         async_dispatcher_send(hass, signal_connection(entry.entry_id), up)
 
+    @callback
+    def _refused(auth: bool) -> None:
+        # Only setup waits for this; later refusals are logged by the client.
+        if not first_config.done():
+            first_config.set_exception(_LoginRefused(auth))
+
     # Built in the executor: the first paho import reads package metadata from
     # disk, which Home Assistant reports as blocking the event loop.
     client: SmartApClient = await hass.async_add_executor_job(
@@ -161,16 +172,28 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
             on_config=lambda config: loop.call_soon_threadsafe(_config, config),
             on_updates=lambda updates: loop.call_soon_threadsafe(_updates, updates),
             on_connection=lambda up: loop.call_soon_threadsafe(_connection, up),
+            on_refused=lambda auth: loop.call_soon_threadsafe(_refused, auth),
         )
     )
     await hass.async_add_executor_job(client.start)
     try:
         config = await asyncio.wait_for(first_config, FIRST_CONFIG_TIMEOUT)
-    except TimeoutError as err:
-        await hass.async_add_executor_job(client.stop)
-        raise ConfigEntryNotReady(
-            "Smart Access Point local API did not answer"
-        ) from err
+    except BaseException as err:
+        # Also on cancellation: paho's thread must not outlive a failed setup.
+        await asyncio.shield(hass.async_add_executor_job(client.stop))
+        if isinstance(err, _LoginRefused):
+            if err.auth:
+                raise ConfigEntryError(
+                    "Smart Access Point rejected the API user name or password"
+                ) from err
+            raise ConfigEntryNotReady(
+                "Smart Access Point refused the local API connection"
+            ) from err
+        if isinstance(err, TimeoutError):
+            raise ConfigEntryNotReady(
+                "Smart Access Point local API did not answer"
+            ) from err
+        raise
 
     runtime = SmartApRuntime(
         client=client,
@@ -185,14 +208,15 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
             "assign the stations to the user in the Smart AP user management"
         )
 
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {}
-    # A stream opened during a ring only previews it (183, never 200 OK):
-    # answering would stop every other device that rings.
-    set_pickup_allowed(hass, entry.entry_id, True)
-    set_preview_before_answer(hass, entry.entry_id, True)
-
-    credentials = _sip_credentials(entry)
+    credentials = sip_credentials(entry.data, entry.options)
     if credentials is not None:
+        # Without SIP there is no bucket, so the SIP services of the other
+        # profiles never see an MQTT-only entry.
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {}
+        # A stream opened during a ring only previews it (183, never 200 OK):
+        # answering would stop every other device that rings.
+        set_pickup_allowed(hass, entry.entry_id, True)
+        set_preview_before_answer(hass, entry.entry_id, True)
         _async_start_sip(hass, entry, runtime, *credentials)
 
     async def _options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -202,7 +226,8 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
 
     @callback
     def _heartbeat(_now: Any) -> None:
-        client.heartbeat()
+        # paho's publish takes a lock and writes to the socket.
+        hass.async_add_executor_job(client.heartbeat)
 
     entry.async_on_unload(
         async_track_time_interval(hass, _heartbeat, timedelta(seconds=HEARTBEAT_SECONDS))
@@ -249,12 +274,17 @@ def _async_start_sip(
             hass,
             signal_sip_ring(entry.entry_id),
             station.serial if station is not None else None,
-            {"caller": call.caller_user, "call_id": call.call_id},
+            {"caller_user": call.caller_user, "call_id": call.call_id},
         )
+        # After the arm: the ring-only camera reads both.
+        async_dispatcher_send(hass, signal_door_call(entry.entry_id))
 
     @callback
     def _on_ring_end(call_id: str, status: str) -> None:
         end_ring(hass, entry.entry_id, call_id, status)
+        async_dispatcher_send(
+            hass, signal_sip_ring_end(entry.entry_id), call_id, status
+        )
 
     listener = SipListener(
         host,
@@ -283,9 +313,9 @@ def _async_start_sip(
 
 async def async_unload_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, SMARTAP_PLATFORMS)
-    if unloaded:
+    if unloaded and entry.entry_id in hass.data.get(DOMAIN, {}):
         disarm(hass, entry.entry_id)
-        hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        hass.data[DOMAIN].pop(entry.entry_id, None)
     return unloaded
 
 
@@ -440,6 +470,13 @@ class SmartApRingingSensor(_SmartApEntity, BinarySensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await self._async_listen_rings()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                signal_sip_ring_end(self._entry.entry_id),
+                self._handle_sip_ring_end,
+            )
+        )
 
     @callback
     def _handle_updates(self, updates: list[tuple[str, object]]) -> None:
@@ -447,8 +484,20 @@ class SmartApRingingSensor(_SmartApEntity, BinarySensorEntity):
             self._ring(details, "smartap_local_api")
 
     @callback
+    def _handle_sip_ring_end(self, call_id: str, status: str) -> None:
+        """Ignore a late result for an earlier ring."""
+        if self._details.get("call_id") != call_id:
+            return
+        self._details["ring_status"] = status
+        self.async_write_ha_state()
+
+    @callback
     def _ring(self, details: dict[str, object], source: str) -> None:
         self._details = {**details, "source": source}
+        if source == "smartap_sip":
+            # The intercom card shows the ring until this changes; the
+            # API's report comes after the call and has no end.
+            self._details["ring_status"] = "ringing"
         self._attr_is_on = True
         self.async_write_ha_state()
         if self._cancel_off is not None:

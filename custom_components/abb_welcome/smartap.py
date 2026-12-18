@@ -23,12 +23,13 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 import json
-import logging
 import threading
 import time
 from typing import Any
 
-_LOGGER = logging.getLogger(__name__)
+from .redaction import get_redacting_logger
+
+_LOGGER = get_redacting_logger(__name__)
 
 # Same value as const.GATEWAY_PROFILE_SMARTAP_LOCAL; kept here so the platform
 # modules can check it without importing const.
@@ -90,6 +91,20 @@ def is_smartap_entry(data: Mapping[str, object]) -> bool:
     return data.get("gateway_profile") == SMARTAP_PROFILE
 
 
+def sip_credentials(
+    data: Mapping[str, object], options: Mapping[str, object]
+) -> tuple[str, str] | None:
+    """Return the SIP account and password, or None when SIP is off.
+
+    The options win over the setup data, also when they clear the account.
+    """
+    merged = {**data, **options}
+    username = str(merged.get("smartap_sip_username") or "").strip()
+    if not username:
+        return None
+    return username, str(merged.get("smartap_sip_password") or "")
+
+
 def sip_ring_station(stations: list["OutdoorStation"]) -> "OutdoorStation | None":
     """Return the station a SIP ring belongs to, if that is unambiguous.
 
@@ -141,8 +156,11 @@ def _as_bool(value: object) -> bool | None:
         return value
     if isinstance(value, (int, float)):
         return value != 0
-    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
-        return int(value) != 0
+    if isinstance(value, str):
+        try:
+            return int(value.strip()) != 0
+        except ValueError:
+            return None
     return None
 
 
@@ -318,7 +336,8 @@ def fetch_configuration(
     client.on_message = on_message
     try:
         client.connect(host, port, keepalive=30)
-    except OSError as err:
+    except (OSError, ValueError) as err:
+        # paho raises ValueError for an empty host or a port out of range.
         raise SmartApError(f"cannot connect: {err}") from err
     client.loop_start()
     try:
@@ -350,6 +369,7 @@ class SmartApClient:
         on_config: Callable[[dict[str, Any]], None],
         on_updates: Callable[[list[tuple[str, object]]], None],
         on_connection: Callable[[bool], None],
+        on_refused: Callable[[bool], None] | None = None,
     ) -> None:
         self._host = host
         self._port = port
@@ -357,6 +377,8 @@ class SmartApClient:
         self._on_config = on_config
         self._on_updates = on_updates
         self._on_connection = on_connection
+        # Called with True when the Smart AP rejected the user or password.
+        self._on_refused = on_refused
         self._connected = False
         self._stopping = False
         self._client = _new_mqtt_client(username, password)
@@ -402,6 +424,8 @@ class SmartApClient:
     def _handle_connect(self, client, _userdata, _flags, reason_code, _props=None) -> None:
         if getattr(reason_code, "is_failure", False):
             _LOGGER.warning("[abb] Smart AP refused the API login: %s", reason_code)
+            if self._on_refused is not None:
+                self._on_refused(_is_auth_failure(reason_code))
             return
         client.subscribe(
             [

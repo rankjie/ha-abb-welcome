@@ -109,6 +109,10 @@ APP_MANAGED_TOPOLOGY_REFRESH_ERROR = (
     "Door topology refresh is not supported for app-managed M2240x/ASI22 "
     "devices; re-pair the integration after topology changes"
 )
+SMARTAP_TOPOLOGY_REFRESH_ERROR = (
+    "A Smart Access Point entry reads its outdoor stations when it loads; "
+    "reload the entry after assigning stations to the API user"
+)
 TOPOLOGY_REFRESH_ACTION_REFRESH = "refresh"
 TOPOLOGY_REFRESH_ACTION_SKIP = "skip"
 TOPOLOGY_REFRESH_ACTION_ERROR = "error"
@@ -216,6 +220,8 @@ def topology_refresh_error(data: Mapping[str, object]) -> str | None:
     """Return the user-facing refresh limitation, or None when supported."""
     if gateway_capabilities(data).topology_refresh:
         return None
+    if gateway_profile(data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+        return SMARTAP_TOPOLOGY_REFRESH_ERROR
     return APP_MANAGED_TOPOLOGY_REFRESH_ERROR
 
 

@@ -391,7 +391,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if gateway_profile(entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
         from .smartap_entities import async_setup_smartap_entry
 
-        return await async_setup_smartap_entry(hass, entry)
+        if not await async_setup_smartap_entry(hass, entry):
+            return False
+        _async_register_services(hass)
+        await async_register_frontend(hass, entry.entry_id)
+        return True
 
     # Repair names persisted by older versions before entities are created.
     _repair_entry_door_names(hass, entry)
@@ -1631,7 +1635,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if gateway_profile(entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
         from .smartap_entities import async_unload_smartap_entry
 
-        return await async_unload_smartap_entry(hass, entry)
+        unload_ok = await async_unload_smartap_entry(hass, entry)
+        if unload_ok:
+            await async_unregister_frontend(hass, entry.entry_id)
+        return unload_ok
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         disarm(hass, entry.entry_id)

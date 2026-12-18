@@ -404,6 +404,7 @@ def _setup_smartap_camera(
         station_type="",
         can_unlock=None,
         device_info=_station_device_info(station),
+        ring_only=True,
     )
     # The station's own device: the camera is its main feature.
     camera._attr_name = None

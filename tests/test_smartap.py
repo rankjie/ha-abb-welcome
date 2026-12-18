@@ -12,6 +12,8 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
+
 from test_app_managed_pairing import _FakeHass, _load_config_flow, _run
 
 _PKG_DIR = Path(__file__).resolve().parent.parent / "custom_components" / "abb_welcome"
@@ -21,6 +23,10 @@ STATION = "101807A7F04AAA0"
 
 
 def _load_smartap():
+    # A package of its own, so the module's relative imports resolve.
+    package = types.ModuleType("abb_smartap_test")
+    package.__path__ = [str(_PKG_DIR)]
+    sys.modules["abb_smartap_test"] = package
     spec = importlib.util.spec_from_file_location(
         "abb_smartap_test.smartap", _PKG_DIR / "smartap.py"
     )
@@ -116,6 +122,22 @@ def test_notifications_give_path_value_pairs_and_skip_counters() -> None:
     assert smartap.lock_released(1) is True
     assert smartap.lock_released(0) is False
     assert smartap.lock_released({"x": 1}) is None
+    # Text that only looks like a number is no state, not an error.
+    for text in ("--1", "\u00b2", "", "on"):
+        assert smartap.lock_released(text) is None
+    assert smartap.lock_released(" -1 ") is True
+
+
+def test_options_decide_the_sip_account_even_when_they_clear_it() -> None:
+    data = {"smartap_sip_username": "0010102", "smartap_sip_password": "setup"}
+    assert smartap.sip_credentials(data, {}) == ("0010102", "setup")
+    assert smartap.sip_credentials(
+        data, {"smartap_sip_username": " 0010103 ", "smartap_sip_password": "new"}
+    ) == ("0010103", "new")
+    assert smartap.sip_credentials(
+        data, {"smartap_sip_username": "", "smartap_sip_password": ""}
+    ) is None
+    assert smartap.sip_credentials({}, {}) is None
 
 
 class _FakeMqtt:
@@ -132,6 +154,89 @@ class _FakeMqtt:
     def publish(self, topic, payload, qos=0):
         self.published.append((topic, payload, qos))
         return types.SimpleNamespace(rc=0)
+
+
+class _OneShotMqtt(_FakeMqtt):
+    """Plays the broker for ``fetch_configuration``."""
+
+    def __init__(self, *, connack=0, connect_error=None, answer=True) -> None:
+        super().__init__()
+        self._connack = connack
+        self._connect_error = connect_error
+        self._answer = answer
+        self.stopped = False
+
+    def connect(self, host, port, keepalive=60) -> None:
+        if self._connect_error is not None:
+            raise self._connect_error
+
+    def loop_start(self) -> None:
+        code = types.SimpleNamespace(value=self._connack, is_failure=self._connack != 0)
+        self.on_connect(self, None, None, code)
+
+    def subscribe(self, topics, qos=0) -> None:
+        super().subscribe(topics, qos)
+        self.on_subscribe(self, None, 1, [])
+
+    def publish(self, topic, payload, qos=0):
+        info = super().publish(topic, payload, qos)
+        if self._answer:
+            self.on_message(self, None, types.SimpleNamespace(
+                topic=topic.replace("query", "response"),
+                payload=json.dumps(_config()).encode(),
+            ))
+        return info
+
+    def disconnect(self) -> None:
+        pass
+
+    def loop_stop(self) -> None:
+        self.stopped = True
+
+
+def _fetch(monkeypatch, fake, host="192.0.2.20"):
+    monkeypatch.setattr(smartap, "_new_mqtt_client", lambda _u, _p: fake)
+    return smartap.fetch_configuration(host, 1883, "apiuser", "secret", timeout=0.01)
+
+
+def test_fetch_configuration_asks_once_and_returns_the_model(monkeypatch) -> None:
+    fake = _OneShotMqtt()
+    assert _fetch(monkeypatch, fake) == _config()
+    assert fake.subscribed == ["wipapi/apiuser/configuration/response"]
+    assert fake.published == [("wipapi/apiuser/configuration/query", "", 1)]
+    assert fake.stopped
+
+
+def test_fetch_configuration_tells_a_wrong_login_from_other_failures(monkeypatch) -> None:
+    with pytest.raises(smartap.SmartApAuthError):
+        _fetch(monkeypatch, _OneShotMqtt(connack=5))
+    for fake in (
+        _OneShotMqtt(connack=3),
+        _OneShotMqtt(answer=False),
+        _OneShotMqtt(connect_error=OSError("unreachable")),
+        # paho's own complaint about an empty host.
+        _OneShotMqtt(connect_error=ValueError("Invalid host.")),
+    ):
+        with pytest.raises(smartap.SmartApError) as raised:
+            _fetch(monkeypatch, fake)
+        assert not isinstance(raised.value, smartap.SmartApAuthError)
+
+
+def test_client_reports_a_refused_login_and_whether_it_was_the_password(monkeypatch) -> None:
+    fake = _FakeMqtt()
+    monkeypatch.setattr(smartap, "_new_mqtt_client", lambda _u, _p: fake)
+    refused: list[bool] = []
+    client = smartap.SmartApClient(
+        "192.0.2.20", 1883, "apiuser", "wrong",
+        on_config=lambda c: None, on_updates=lambda u: None,
+        on_connection=lambda up: None, on_refused=refused.append,
+    )
+    for code in (5, 3):
+        client._handle_connect(
+            fake, None, None, types.SimpleNamespace(value=code, is_failure=True)
+        )
+    assert refused == [True, False]
+    assert fake.subscribed == []
 
 
 def _client(monkeypatch, received: dict):
@@ -252,8 +357,8 @@ def test_smartap_entry_stores_lowercase_user_and_serial(monkeypatch) -> None:
 def test_smartap_login_errors_keep_the_form_without_the_password(monkeypatch) -> None:
     module = _load_config_flow()
     for error, expected in (
-        (module.SmartApAuthError("rejected"), "invalid_auth"),
-        (module.SmartApError("timeout"), "cannot_connect"),
+        (module.SmartApAuthError("rejected"), "smartap_invalid_auth"),
+        (module.SmartApError("timeout"), "smartap_cannot_connect"),
     ):
         def fetch(*_args, _error=error):
             raise _error
@@ -265,6 +370,34 @@ def test_smartap_login_errors_keep_the_form_without_the_password(monkeypatch) ->
         assert result["type"] == "form"
         assert result["errors"] == {"base": expected}
         assert module.CONF_SMARTAP_PASSWORD not in flow.suggested_values
+
+
+def test_a_blank_address_is_refused_before_connecting(monkeypatch) -> None:
+    module = _load_config_flow()
+    monkeypatch.setattr(
+        module, "fetch_configuration", lambda *_args: pytest.fail("must not connect")
+    )
+    flow = module.ABBWelcomeConfigFlow()
+    flow.hass = _FakeHass()
+    result = _run(flow.async_step_smartap(
+        {**_smartap_input(module), module.CONF_GATEWAY_IP: "   "}
+    ))
+    assert result["errors"] == {"base": "smartap_cannot_connect"}
+
+
+def test_the_smartap_errors_and_options_have_their_own_texts() -> None:
+    strings = json.loads(
+        (_PKG_DIR / "strings.json").read_text(encoding="utf-8")
+    )
+    assert strings == json.loads(
+        (_PKG_DIR / "translations" / "en.json").read_text(encoding="utf-8")
+    )
+    errors = strings["config"]["error"]
+    assert "1883" in errors["smartap_cannot_connect"]
+    assert "portal" not in errors["smartap_invalid_auth"].lower()
+    assert "smartap" in strings["options"]["step"]
+    assert "smartap_sip_username" not in strings["options"]["step"]["init"]["data"]
+    assert "no video" not in strings["config"]["step"]["user"]["description"]
 
 
 def _options_flow(module, monkeypatch, data, options=None):
@@ -290,6 +423,7 @@ def test_smartap_options_show_the_sip_account_without_its_password(monkeypatch) 
     })
     result = _run(flow.async_step_init())
     assert result["type"] == "form"
+    assert result["step_id"] == "smartap"
     assert flow.suggested == {module.CONF_SMARTAP_SIP_USERNAME: "0010102"}
 
 
@@ -299,7 +433,7 @@ def test_smartap_options_keep_the_password_when_left_empty(monkeypatch) -> None:
         module.CONF_SMARTAP_SIP_USERNAME: "0010102",
         module.CONF_SMARTAP_SIP_PASSWORD: "old",
     })
-    result = _run(flow.async_step_init({
+    result = _run(flow.async_step_smartap({
         module.CONF_SMARTAP_SIP_USERNAME: " 0010102 ",
         module.CONF_SMARTAP_SIP_PASSWORD: "",
     }))
@@ -309,13 +443,29 @@ def test_smartap_options_keep_the_password_when_left_empty(monkeypatch) -> None:
     }
 
 
+def test_smartap_options_do_not_reuse_the_password_for_another_account(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow = _options_flow(module, monkeypatch, {
+        module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        module.CONF_SMARTAP_SIP_PASSWORD: "old",
+    })
+    result = _run(flow.async_step_smartap({
+        module.CONF_SMARTAP_SIP_USERNAME: "0010103",
+        module.CONF_SMARTAP_SIP_PASSWORD: "",
+    }))
+    assert result["data"] == {
+        module.CONF_SMARTAP_SIP_USERNAME: "0010103",
+        module.CONF_SMARTAP_SIP_PASSWORD: "",
+    }
+
+
 def test_smartap_options_empty_account_turns_sip_off(monkeypatch) -> None:
     module = _load_config_flow()
     flow = _options_flow(module, monkeypatch, {}, {
         module.CONF_SMARTAP_SIP_USERNAME: "0010102",
         module.CONF_SMARTAP_SIP_PASSWORD: "old",
     })
-    result = _run(flow.async_step_init({module.CONF_SMARTAP_SIP_USERNAME: ""}))
+    result = _run(flow.async_step_smartap({module.CONF_SMARTAP_SIP_USERNAME: ""}))
     assert result["data"] == {
         module.CONF_SMARTAP_SIP_USERNAME: "",
         module.CONF_SMARTAP_SIP_PASSWORD: "",
@@ -328,3 +478,23 @@ def test_a_sip_ring_belongs_to_the_only_outdoor_station() -> None:
     assert smartap.sip_ring_station([station, station]) is None
     assert smartap.sip_ring_station([]) is None
     assert (smartap.SMARTAP_SIP_PORT, smartap.SMARTAP_SIP_TRANSPORT) == (5060, "tcp")
+
+
+def test_smartap_secrets_are_redacted_in_logs_and_refresh_names_the_reload() -> None:
+    redaction = importlib.import_module("abb_smartap_test.redaction")
+    const = importlib.import_module("abb_smartap_test.const")
+    logged = redaction.redact_log_value({
+        "smartap_username": "apiuser",
+        "smartap_password": "secret",
+        "smartap_sip_username": "0010102",
+        "smartap_sip_password": "sip-secret",
+    })
+    assert set(logged.values()) == {redaction.REDACTED}
+
+    message = const.topology_refresh_error(
+        {const.CONF_GATEWAY_PROFILE: const.GATEWAY_PROFILE_SMARTAP_LOCAL}
+    )
+    assert "reload" in message and "re-pair" not in message
+    assert "re-pair" in const.topology_refresh_error(
+        {const.CONF_GATEWAY_PROFILE: const.GATEWAY_PROFILE_APP_MANAGED}
+    )

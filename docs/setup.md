@@ -199,8 +199,11 @@ picture, because the Smart AP cannot be called for video. Checked on V6.68
 with two IQTouch panels and an IP touch ringing at the same time.
 
 The camera names the station's **Open door** button as its unlock button
-(`unlock_button_entity_id`). The intercom card's **Unlock** and the Scrypted
-lock therefore open the door over the local API, without answering the call.
+(`unlock_button_entity_id`). The intercom card's **Unlock** therefore opens
+the door over the local API, without answering the call, and the card finds
+the station's **Ringing** sensor on its own. A Smart AP entry does not start
+the LAN RTSP proxy yet (`lan_rtsp_url` stays empty), so Scrypted does not
+discover this camera's video.
 
 The forwarded call comes from the indoor station, not from the outdoor
 station that was pressed. With one outdoor station the ring is assigned to
