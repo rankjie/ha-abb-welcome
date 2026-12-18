@@ -71,6 +71,26 @@
           "smartap_username": "As shown in the Smart AP user management. It is stored in lower case.",
           "smartap_sip_username": "For example 0010102. Leave empty to use the local API only."
         }
+      },
+      "reauth_confirm": {
+        "title": "Smart Access Point password",
+        "description": "The Smart Access Point rejected the password of the API user **{username}**. Enter the password that is set for this user in the Smart AP user management.",
+        "data": {
+          "smartap_password": "API user password"
+        }
+      },
+      "reconfigure": {
+        "title": "Smart Access Point connection",
+        "description": "Change the address or the API user of this Smart Access Point. The settings are checked against the device before they are saved.",
+        "data": {
+          "gateway_ip": "Smart Access Point IP address",
+          "smartap_port": "MQTT port",
+          "smartap_username": "API user name",
+          "smartap_password": "API user password"
+        },
+        "data_description": {
+          "smartap_password": "Leave empty to keep the stored password."
+        }
       }
     },
     "progress": {
@@ -100,7 +120,8 @@
       "device_choice_required": "Several devices belong to this MyBuildings account. Enter the Gateway Portal UUID of the one to pair from the list above.",
       "invalid_dtmf_code": "Use up to 16 DTMF characters: 0-9, A-D, * and #.",
       "smartap_cannot_connect": "Cannot read the Smart Access Point's local API. Check the IP address and the MQTT port (1883), that the local API is enabled, and that Home Assistant is on the same network.",
-      "smartap_invalid_auth": "The Smart Access Point rejected the user name or password. Use a Smart AP user with API access, not the MyBuildings account."
+      "smartap_invalid_auth": "The Smart Access Point rejected the user name or password. Use a Smart AP user with API access, not the MyBuildings account.",
+      "smartap_wrong_device": "This is a different Smart Access Point than the one this entry was set up with. Add it as a new entry instead."
     },
     "abort": {
       "already_configured": "This gateway is already configured.",
@@ -110,7 +131,10 @@
       "unknown": "Unexpected error during ACL polling.{debug_report}",
       "acl_revoked": "The device rejected this Home Assistant client. Start setup again; for an app-managed device, choose Discard to create a new client.{debug_report}",
       "client_rejected": "MyBuildings no longer accepts this Home Assistant client; it may have been removed. Start setup again; for an app-managed device, choose Discard to create a new client.{debug_report}",
-      "saved_device_not_listed": "The saved pairing targets a device that is not on this MyBuildings account. Start setup again, choose Discard, and enter the Gateway Portal UUID of the device to pair.{discovered_devices}{debug_report}"
+      "saved_device_not_listed": "The saved pairing targets a device that is not on this MyBuildings account. Start setup again, choose Discard, and enter the Gateway Portal UUID of the device to pair.{discovered_devices}{debug_report}",
+      "reauth_successful": "The new password works. The entry is being reloaded.",
+      "reconfigure_successful": "The new settings work. The entry is being reloaded.",
+      "reconfigure_unsupported": "Only Smart Access Point entries can be reconfigured here. Remove and add other devices again to change their connection."
     }
   },
   "options": {
@@ -179,6 +203,12 @@
         "1024x600": "1024 × 600",
         "1280x720": "1280 × 720"
       }
+    }
+  },
+  "issues": {
+    "smartap_sip_auth": {
+      "title": "Smart Access Point rejected the SIP account",
+      "description": "The SIP server of **{entry}** rejected the account **{account}** or its password, so Home Assistant stopped signing in. Rings then arrive only when a call has ended, and the camera stays off. Open the entry's **Configure** dialog and enter the account and password as set on the Smart Access Point under *Create and manage SIP accounts*. The local API (door opener, lock state) is not affected."
     }
   }
 }

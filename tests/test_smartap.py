@@ -498,3 +498,148 @@ def test_smartap_secrets_are_redacted_in_logs_and_refresh_names_the_reload() -> 
     assert "re-pair" in const.topology_refresh_error(
         {const.CONF_GATEWAY_PROFILE: const.GATEWAY_PROFILE_APP_MANAGED}
     )
+
+
+# ---- new password, new address ----------------------------------------------
+
+
+class _Entries:
+    """The part of ``hass.config_entries`` the flows use."""
+
+    def __init__(self, entry) -> None:
+        self.entry = entry
+        self.reloaded: list[str] = []
+
+    def async_get_entry(self, entry_id):
+        return self.entry
+
+    def async_update_entry(self, entry, *, data, title) -> None:
+        entry.data, entry.title = data, title
+
+    async def async_reload(self, entry_id) -> None:
+        self.reloaded.append(entry_id)
+
+
+def _existing_flow(module, monkeypatch, *, serial=SMARTAP, profile=None, fetch=None):
+    entry = types.SimpleNamespace(
+        entry_id="entry-1",
+        unique_id=serial,
+        title="Smart Access Point (192.0.2.20)",
+        data={
+            module.CONF_GATEWAY_PROFILE: profile or module.GATEWAY_PROFILE_SMARTAP_LOCAL,
+            module.CONF_GATEWAY_IP: "192.0.2.20",
+            module.CONF_SMARTAP_PORT: 1883,
+            module.CONF_SMARTAP_USERNAME: "apiuser",
+            module.CONF_SMARTAP_PASSWORD: "old",
+            module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        },
+    )
+    calls: list[tuple] = []
+
+    def default_fetch(*args):
+        calls.append(args)
+        return _config()
+
+    monkeypatch.setattr(module, "fetch_configuration", fetch or default_fetch)
+    flow = module.ABBWelcomeConfigFlow()
+    flow.hass = _FakeHass()
+    flow.hass.config_entries = _Entries(entry)
+    flow.context = {"entry_id": entry.entry_id}
+    return flow, entry, calls
+
+
+def test_reauth_checks_the_new_password_then_saves_and_reloads(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow, entry, calls = _existing_flow(module, monkeypatch)
+
+    form = _run(flow.async_step_reauth(entry.data))
+    assert (form["type"], form["step_id"]) == ("form", "reauth_confirm")
+    assert form["description_placeholders"] == {"username": "apiuser"}
+
+    result = _run(flow.async_step_reauth_confirm({module.CONF_SMARTAP_PASSWORD: "new"}))
+
+    assert calls == [("192.0.2.20", 1883, "apiuser", "new")]
+    assert result == {"type": "abort", "reason": "reauth_successful"}
+    assert entry.data[module.CONF_SMARTAP_PASSWORD] == "new"
+    assert entry.data[module.CONF_SMARTAP_SIP_USERNAME] == "0010102"
+    assert flow.hass.config_entries.reloaded == ["entry-1"]
+
+
+def test_reauth_keeps_the_old_password_when_the_new_one_is_rejected(monkeypatch) -> None:
+    module = _load_config_flow()
+
+    def fetch(*_args):
+        raise module.SmartApAuthError("rejected")
+
+    flow, entry, _calls = _existing_flow(module, monkeypatch, fetch=fetch)
+    result = _run(flow.async_step_reauth_confirm({module.CONF_SMARTAP_PASSWORD: "bad"}))
+
+    assert result["errors"] == {"base": "smartap_invalid_auth"}
+    assert entry.data[module.CONF_SMARTAP_PASSWORD] == "old"
+    assert flow.hass.config_entries.reloaded == []
+
+
+def test_reconfigure_moves_the_entry_to_a_new_address_and_user(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow, entry, calls = _existing_flow(module, monkeypatch)
+
+    form = _run(flow.async_step_reconfigure())
+    assert form["step_id"] == "reconfigure"
+    assert flow.suggested_values == {
+        module.CONF_GATEWAY_IP: "192.0.2.20",
+        module.CONF_SMARTAP_PORT: 1883,
+        module.CONF_SMARTAP_USERNAME: "apiuser",
+    }
+
+    result = _run(flow.async_step_reconfigure({
+        module.CONF_GATEWAY_IP: " 192.0.2.99 ",
+        module.CONF_SMARTAP_PORT: 1884,
+        module.CONF_SMARTAP_USERNAME: "Other",
+        module.CONF_SMARTAP_PASSWORD: "",
+    }))
+
+    # An empty password field keeps the stored one.
+    assert calls == [("192.0.2.99", 1884, "other", "old")]
+    assert result == {"type": "abort", "reason": "reconfigure_successful"}
+    assert entry.title == "Smart Access Point (192.0.2.99)"
+    assert entry.data[module.CONF_GATEWAY_IP] == "192.0.2.99"
+    assert entry.data[module.CONF_SMARTAP_USERNAME] == "other"
+    assert entry.data[module.CONF_SMARTAP_SIP_USERNAME] == "0010102"
+    assert flow.hass.config_entries.reloaded == ["entry-1"]
+
+
+def test_reconfigure_refuses_another_smart_access_point(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow, entry, _calls = _existing_flow(module, monkeypatch, serial="OTHER-SERIAL")
+    result = _run(flow.async_step_reconfigure({
+        module.CONF_GATEWAY_IP: "192.0.2.99",
+        module.CONF_SMARTAP_PORT: 1883,
+        module.CONF_SMARTAP_USERNAME: "apiuser",
+        module.CONF_SMARTAP_PASSWORD: "new",
+    }))
+    assert result["errors"] == {"base": "smartap_wrong_device"}
+    assert entry.data[module.CONF_GATEWAY_IP] == "192.0.2.20"
+    assert flow.hass.config_entries.reloaded == []
+
+
+def test_reconfigure_is_for_smart_access_point_entries_only(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow, _entry, _calls = _existing_flow(
+        module, monkeypatch, profile=module.GATEWAY_PROFILE_WEB_ADMIN
+    )
+    assert _run(flow.async_step_reconfigure()) == {
+        "type": "abort", "reason": "reconfigure_unsupported",
+    }
+
+
+def test_every_new_flow_text_exists() -> None:
+    strings = json.loads((_PKG_DIR / "strings.json").read_text(encoding="utf-8"))
+    config = strings["config"]
+    assert {"reauth_confirm", "reconfigure"} <= set(config["step"])
+    assert "{username}" in config["step"]["reauth_confirm"]["description"]
+    assert "smartap_wrong_device" in config["error"]
+    assert {
+        "reauth_successful", "reconfigure_successful", "reconfigure_unsupported",
+    } <= set(config["abort"])
+    issue = strings["issues"]["smartap_sip_auth"]
+    assert "{entry}" in issue["description"] and "{account}" in issue["description"]

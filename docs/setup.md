@@ -210,6 +210,22 @@ station that was pressed. With one outdoor station the ring is assigned to
 it; with several, the SIP ring cannot be assigned yet and only the local
 API's end-of-call report is used.
 
+### Changed password or address
+
+- **API password.** When the Smart AP rejects the API user's password, at
+  start or after it was changed on the Smart AP, Home Assistant stops signing
+  in and asks for the new one under **Settings → Devices & services**
+  (*Reauthentication required*). The new password is checked against the
+  Smart AP before it is saved.
+- **Address, port or API user.** Use **Reconfigure** in the entry's menu
+  (Home Assistant 2024.4 or newer). The settings are checked against the
+  Smart AP, and only the same Smart AP is accepted; add another one as a new
+  entry. An empty password field keeps the stored password.
+- **SIP account.** When the SIP server rejects the account or its password,
+  Home Assistant stops signing in and raises a repair. Enter the account
+  again in the entry's **Configure** dialog. The local API keeps working in
+  the meantime; rings then arrive only when a call has ended.
+
 API topics, all below `wipapi/<user>/`:
 
 | Purpose | Publish | Response |

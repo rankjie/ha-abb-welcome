@@ -24,10 +24,11 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
-    ConfigEntryError,
+    ConfigEntryAuthFailed,
     ConfigEntryNotReady,
     HomeAssistantError,
 )
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import (
     async_dispatcher_connect,
@@ -114,6 +115,10 @@ def signal_sip_ring_end(entry_id: str) -> str:
     return f"{DOMAIN}_smartap_sip_ring_end_{entry_id}"
 
 
+def _sip_issue_id(entry_id: str) -> str:
+    return f"smartap_sip_auth_{entry_id}"
+
+
 class _LoginRefused(Exception):
     """The Smart AP refused the MQTT login; ``auth`` = wrong user or password."""
 
@@ -156,9 +161,13 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
 
     @callback
     def _refused(auth: bool) -> None:
-        # Only setup waits for this; later refusals are logged by the client.
         if not first_config.done():
             first_config.set_exception(_LoginRefused(auth))
+        elif auth and getattr(entry, "runtime_data", None) is not None:
+            # The password was changed on the Smart AP while running: ask
+            # for the new one and stop logging in with the old one.
+            entry.async_start_reauth(hass)
+            hass.async_add_executor_job(client.stop)
 
     # Built in the executor: the first paho import reads package metadata from
     # disk, which Home Assistant reports as blocking the event loop.
@@ -183,7 +192,8 @@ async def async_setup_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> 
         await asyncio.shield(hass.async_add_executor_job(client.stop))
         if isinstance(err, _LoginRefused):
             if err.auth:
-                raise ConfigEntryError(
+                # Home Assistant then asks for the password again.
+                raise ConfigEntryAuthFailed(
                     "Smart Access Point rejected the API user name or password"
                 ) from err
             raise ConfigEntryNotReady(
@@ -286,6 +296,19 @@ def _async_start_sip(
             hass, signal_sip_ring_end(entry.entry_id), call_id, status
         )
 
+    @callback
+    def _on_auth_rejected() -> None:
+        # The local API keeps working; the options hold the SIP account.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            _sip_issue_id(entry.entry_id),
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="smartap_sip_auth",
+            translation_placeholders={"entry": entry.title, "account": username},
+        )
+
     listener = SipListener(
         host,
         username,
@@ -295,6 +318,7 @@ def _async_start_sip(
         transport=SMARTAP_SIP_TRANSPORT,
         on_ring=_on_ring,
         on_ring_end=_on_ring_end,
+        on_auth_rejected=_on_auth_rejected,
     )
     runtime.sip_listener = listener
     hass.data[DOMAIN][entry.entry_id]["sip_listener"] = listener
@@ -313,6 +337,9 @@ def _async_start_sip(
 
 async def async_unload_smartap_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, SMARTAP_PLATFORMS)
+    if unloaded:
+        # A reload with the same wrong SIP password raises it again.
+        ir.async_delete_issue(hass, DOMAIN, _sip_issue_id(entry.entry_id))
     if unloaded and entry.entry_id in hass.data.get(DOMAIN, {}):
         disarm(hass, entry.entry_id)
         hass.data[DOMAIN].pop(entry.entry_id, None)

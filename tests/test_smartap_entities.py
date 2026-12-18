@@ -73,7 +73,7 @@ def _load_entities():
     ))
     _stub(
         "homeassistant.exceptions",
-        ConfigEntryError=type("ConfigEntryError", (Exception,), {}),
+        ConfigEntryAuthFailed=type("ConfigEntryAuthFailed", (Exception,), {}),
         ConfigEntryNotReady=type("ConfigEntryNotReady", (Exception,), {}),
     )
     _stub(
@@ -82,6 +82,16 @@ def _load_entities():
         async_track_time_interval=lambda *args: (lambda: None),
     )
     _stub("homeassistant.helpers.start", async_at_start=lambda *args: (lambda: None))
+    _stub(
+        "homeassistant.helpers.issue_registry",
+        IssueSeverity=types.SimpleNamespace(ERROR="error"),
+        async_create_issue=lambda *args, **kwargs: None,
+        async_delete_issue=lambda *args, **kwargs: None,
+    )
+    _stub(
+        "homeassistant.helpers",
+        issue_registry=sys.modules["homeassistant.helpers.issue_registry"],
+    )
     return _load_submodule("smartap_entities")
 
 
@@ -151,6 +161,8 @@ def _entry(data=None, options=None):
             **(data or {}),
         },
         options=options or {},
+        title="Smart Access Point (192.0.2.20)",
+        async_start_reauth=mock.Mock(),
         async_on_unload=lambda unsub: None,
         add_update_listener=lambda listener: (lambda: None),
     )
@@ -197,13 +209,32 @@ class TestSetup(unittest.IsolatedAsyncioTestCase):
         self.start_sip.assert_not_called()
         self.assertNotIn(_ENTRY_ID, hass.data.get(DOMAIN, {}))
 
-    async def test_a_rejected_password_fails_at_once_and_is_not_retried(self) -> None:
+    async def test_a_rejected_password_fails_at_once_and_asks_for_a_new_one(self) -> None:
         _FakeClient.on_start = staticmethod(
             lambda client: client.callbacks["on_refused"](True)
         )
-        with self.assertRaises(_EXC.ConfigEntryError):
+        # Home Assistant starts the reauth flow for this exception.
+        with self.assertRaises(_EXC.ConfigEntryAuthFailed):
             await entities.async_setup_smartap_entry(_Hass(), _entry())
         self.assertTrue(_FakeClient.last.stopped)
+
+    async def test_a_password_changed_while_running_asks_once_and_stops_logging_in(self) -> None:
+        _FakeClient.on_start = staticmethod(self._answer)
+        hass = _Hass()
+        entry = _entry()
+        await entities.async_setup_smartap_entry(hass, entry)
+        client = _FakeClient.last
+
+        # Another refusal, such as too many clients, is paho's to retry.
+        client.callbacks["on_refused"](False)
+        await asyncio.sleep(0)
+        entry.async_start_reauth.assert_not_called()
+        self.assertFalse(client.stopped)
+
+        client.callbacks["on_refused"](True)
+        await asyncio.sleep(0)
+        entry.async_start_reauth.assert_called_once_with(hass)
+        self.assertTrue(client.stopped)
 
     async def test_another_refusal_and_silence_are_retried(self) -> None:
         _FakeClient.on_start = staticmethod(
@@ -356,6 +387,80 @@ class TestSipRing(unittest.IsolatedAsyncioTestCase):
             self.sent,
             [(entities.signal_sip_ring_end(_ENTRY_ID), "call-1", "cancelled")],
         )
+
+
+class TestSipAccountRejected(unittest.IsolatedAsyncioTestCase):
+    async def test_a_rejected_sip_account_raises_a_repair_and_unload_clears_it(self) -> None:
+        sip_listener = _load_submodule("sip_listener")
+        hass = _Hass()
+        hass.data[DOMAIN] = {_ENTRY_ID: {}}
+        entry = _entry()
+        runtime = entities.SmartApRuntime(client=None, stations=[_station()])
+        with (
+            mock.patch.object(sip_listener, "SipListener") as listener,
+            mock.patch.object(entities.ir, "async_create_issue") as create,
+            mock.patch.object(entities.ir, "async_delete_issue") as delete,
+        ):
+            entities._async_start_sip(hass, entry, runtime, "0010102", "wrong")
+            listener.call_args.kwargs["on_auth_rejected"]()
+            await entities.async_unload_smartap_entry(hass, entry)
+
+        issue_id = f"smartap_sip_auth_{_ENTRY_ID}"
+        self.assertEqual(create.call_args.args, (hass, DOMAIN, issue_id))
+        self.assertEqual(create.call_args.kwargs["translation_key"], "smartap_sip_auth")
+        self.assertEqual(
+            create.call_args.kwargs["translation_placeholders"],
+            {"entry": "Smart Access Point (192.0.2.20)", "account": "0010102"},
+        )
+        delete.assert_called_once_with(hass, DOMAIN, issue_id)
+
+
+class TestListenerStopsOnRejectedAccount(unittest.IsolatedAsyncioTestCase):
+    """A server may lock an account that keeps failing its login."""
+
+    def setUp(self) -> None:
+        self.sip_listener = _load_submodule("sip_listener")
+        self.enterContext(
+            mock.patch.object(self.sip_listener, "RECONNECT_BACKOFF", (0.001,))
+        )
+
+    def _listener(self, error, **kwargs):
+        listener = self.sip_listener.SipListener(
+            "192.0.2.20", "0010102", "pw", "192.0.2.20", transport="tcp", **kwargs
+        )
+        attempts: list[int] = []
+
+        async def register() -> None:
+            attempts.append(1)
+            if len(attempts) >= 3:
+                listener._stop_event.set()
+            raise error
+
+        listener._connect_register_and_read = register
+        return listener, attempts
+
+    async def test_with_the_callback_a_rejection_ends_the_listener(self) -> None:
+        for code in (401, 403, 407):
+            rejected = mock.Mock()
+            listener, attempts = self._listener(
+                self.sip_listener.RegisterRejectedError(code), on_auth_rejected=rejected
+            )
+            await asyncio.wait_for(listener._main_loop(), 1)
+            self.assertEqual(len(attempts), 1)
+            rejected.assert_called_once_with()
+
+    async def test_other_failures_and_other_profiles_keep_retrying(self) -> None:
+        rejected = mock.Mock()
+        for error, kwargs in (
+            (self.sip_listener.RegisterRejectedError(503), {"on_auth_rejected": rejected}),
+            (ConnectionResetError(), {"on_auth_rejected": rejected}),
+            # Without the callback nothing changes for the gateway profiles.
+            (self.sip_listener.RegisterRejectedError(403), {}),
+        ):
+            listener, attempts = self._listener(error, **kwargs)
+            await asyncio.wait_for(listener._main_loop(), 1)
+            self.assertEqual(len(attempts), 3)
+        rejected.assert_not_called()
 
 
 class TestRingingSensor(unittest.TestCase):

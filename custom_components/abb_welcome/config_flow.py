@@ -201,6 +201,27 @@ STEP_SMARTAP_DATA_SCHEMA = vol.Schema(
     }
 )
 
+STEP_SMARTAP_REAUTH_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_SMARTAP_PASSWORD): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
+    }
+)
+
+STEP_SMARTAP_RECONFIGURE_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_GATEWAY_IP): str,
+        vol.Required(CONF_SMARTAP_PORT, default=DEFAULT_SMARTAP_PORT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
+        vol.Required(CONF_SMARTAP_USERNAME): str,
+        vol.Optional(CONF_SMARTAP_PASSWORD, default=""): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
+    }
+)
+
 STEP_SMARTAP_SIP_SCHEMA = vol.Schema(
     {
         vol.Optional(CONF_SMARTAP_SIP_USERNAME, default=""): str,
@@ -541,40 +562,31 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             # other spelling at the MQTT login.
             username = str(user_input[CONF_SMARTAP_USERNAME]).strip().lower()
             password = str(user_input[CONF_SMARTAP_PASSWORD])
-            try:
-                if not host:
-                    raise SmartApError("empty host")
-                config = await self.hass.async_add_executor_job(
-                    fetch_configuration, host, port, username, password
-                )
-            except SmartApAuthError:
-                errors["base"] = "smartap_invalid_auth"
-            except SmartApError:
-                errors["base"] = "smartap_cannot_connect"
+            serial, error = await self._async_smartap_serial(
+                host, port, username, password
+            )
+            if error is not None:
+                errors["base"] = error
             else:
-                serial = smartap_serial(config)
-                if not serial:
-                    errors["base"] = "smartap_cannot_connect"
-                else:
-                    await self.async_set_unique_id(serial)
-                    self._abort_if_unique_id_configured()
-                    return self.async_create_entry(
-                        title=f"Smart Access Point ({host})",
-                        data={
-                            CONF_GATEWAY_PROFILE: GATEWAY_PROFILE_SMARTAP_LOCAL,
-                            CONF_GATEWAY_IP: host,
-                            CONF_SMARTAP_PORT: port,
-                            CONF_SMARTAP_USERNAME: username,
-                            CONF_SMARTAP_PASSWORD: password,
-                            CONF_SMARTAP_SIP_USERNAME: str(
-                                user_input.get(CONF_SMARTAP_SIP_USERNAME) or ""
-                            ).strip(),
-                            CONF_SMARTAP_SIP_PASSWORD: str(
-                                user_input.get(CONF_SMARTAP_SIP_PASSWORD) or ""
-                            ),
-                            "gateway_uuid": serial,
-                        },
-                    )
+                await self.async_set_unique_id(serial)
+                self._abort_if_unique_id_configured()
+                return self.async_create_entry(
+                    title=f"Smart Access Point ({host})",
+                    data={
+                        CONF_GATEWAY_PROFILE: GATEWAY_PROFILE_SMARTAP_LOCAL,
+                        CONF_GATEWAY_IP: host,
+                        CONF_SMARTAP_PORT: port,
+                        CONF_SMARTAP_USERNAME: username,
+                        CONF_SMARTAP_PASSWORD: password,
+                        CONF_SMARTAP_SIP_USERNAME: str(
+                            user_input.get(CONF_SMARTAP_SIP_USERNAME) or ""
+                        ).strip(),
+                        CONF_SMARTAP_SIP_PASSWORD: str(
+                            user_input.get(CONF_SMARTAP_SIP_PASSWORD) or ""
+                        ),
+                        "gateway_uuid": serial,
+                    },
+                )
         return self.async_show_form(
             step_id="smartap",
             data_schema=self.add_suggested_values_to_schema(
@@ -583,6 +595,125 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     key: value
                     for key, value in (user_input or {}).items()
                     if key not in (CONF_SMARTAP_PASSWORD, CONF_SMARTAP_SIP_PASSWORD)
+                },
+            ),
+            errors=errors,
+        )
+
+    async def _async_smartap_serial(
+        self, host: str, port: int, username: str, password: str
+    ) -> tuple[str, str | None]:
+        """Log in to the local API; return the Smart AP's serial or an error key."""
+        try:
+            if not host:
+                raise SmartApError("empty host")
+            config = await self.hass.async_add_executor_job(
+                fetch_configuration, host, port, username, password
+            )
+        except SmartApAuthError:
+            return "", "smartap_invalid_auth"
+        except SmartApError:
+            return "", "smartap_cannot_connect"
+        serial = smartap_serial(config)
+        return serial, None if serial else "smartap_cannot_connect"
+
+    def _smartap_entry(self) -> ConfigEntry:
+        return self.hass.config_entries.async_get_entry(self.context["entry_id"])
+
+    def _async_smartap_saved(
+        self, entry: ConfigEntry, data: dict, reason: str
+    ) -> ConfigFlowResult:
+        self.hass.config_entries.async_update_entry(
+            entry,
+            data=data,
+            title=f"Smart Access Point ({data[CONF_GATEWAY_IP]})",
+        )
+        # async_schedule_reload is newer than the oldest supported core.
+        self.hass.async_create_task(
+            self.hass.config_entries.async_reload(entry.entry_id)
+        )
+        return self.async_abort(reason=reason)
+
+    async def async_step_reauth(self, entry_data: dict) -> ConfigFlowResult:
+        """The Smart AP rejected the stored API password."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        entry = self._smartap_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            password = str(user_input[CONF_SMARTAP_PASSWORD])
+            serial, error = await self._async_smartap_serial(
+                entry.data[CONF_GATEWAY_IP],
+                int(entry.data.get(CONF_SMARTAP_PORT, DEFAULT_SMARTAP_PORT)),
+                entry.data[CONF_SMARTAP_USERNAME],
+                password,
+            )
+            if error is not None:
+                errors["base"] = error
+            elif serial != entry.unique_id:
+                errors["base"] = "smartap_wrong_device"
+            else:
+                return self._async_smartap_saved(
+                    entry,
+                    {**entry.data, CONF_SMARTAP_PASSWORD: password},
+                    "reauth_successful",
+                )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=STEP_SMARTAP_REAUTH_SCHEMA,
+            description_placeholders={
+                "username": str(entry.data.get(CONF_SMARTAP_USERNAME, ""))
+            },
+            errors=errors,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Change the address or the API user of a Smart AP entry."""
+        entry = self._smartap_entry()
+        if gateway_profile(entry.data) != GATEWAY_PROFILE_SMARTAP_LOCAL:
+            return self.async_abort(reason="reconfigure_unsupported")
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = str(user_input[CONF_GATEWAY_IP]).strip()
+            port = int(user_input[CONF_SMARTAP_PORT])
+            username = str(user_input[CONF_SMARTAP_USERNAME]).strip().lower()
+            # An empty password field keeps the stored one.
+            password = str(user_input.get(CONF_SMARTAP_PASSWORD) or "") or str(
+                entry.data.get(CONF_SMARTAP_PASSWORD, "")
+            )
+            serial, error = await self._async_smartap_serial(
+                host, port, username, password
+            )
+            if error is not None:
+                errors["base"] = error
+            elif serial != entry.unique_id:
+                # Another Smart AP has other stations: that is a new entry.
+                errors["base"] = "smartap_wrong_device"
+            else:
+                return self._async_smartap_saved(
+                    entry,
+                    {
+                        **entry.data,
+                        CONF_GATEWAY_IP: host,
+                        CONF_SMARTAP_PORT: port,
+                        CONF_SMARTAP_USERNAME: username,
+                        CONF_SMARTAP_PASSWORD: password,
+                    },
+                    "reconfigure_successful",
+                )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_SMARTAP_RECONFIGURE_SCHEMA,
+                {
+                    key: value
+                    for key, value in {**entry.data, **(user_input or {})}.items()
+                    if key in (CONF_GATEWAY_IP, CONF_SMARTAP_PORT, CONF_SMARTAP_USERNAME)
                 },
             ),
             errors=errors,
