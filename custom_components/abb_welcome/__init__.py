@@ -50,6 +50,7 @@ from .const import (
     DOMAIN,
     EVENT_DISCOVERY_CHANGED,
     GATEWAY_PROFILE_APP_MANAGED,
+    GATEWAY_PROFILE_SMARTAP_LOCAL,
     GO2RTC_RTSP_HOST,
     GO2RTC_RTSP_PORT,
     SIP_PORT_TLS,
@@ -386,6 +387,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except ValueError:
         _LOGGER.error("[abb] refusing config entry with an unsupported gateway profile")
         return False
+
+    if gateway_profile(entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+        from .smartap_entities import async_setup_smartap_entry
+
+        return await async_setup_smartap_entry(hass, entry)
 
     # Repair names persisted by older versions before entities are created.
     _repair_entry_door_names(hass, entry)
@@ -1622,6 +1628,10 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload ABB Welcome config entry."""
+    if gateway_profile(entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+        from .smartap_entities import async_unload_smartap_entry
+
+        return await async_unload_smartap_entry(hass, entry)
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         disarm(hass, entry.entry_id)

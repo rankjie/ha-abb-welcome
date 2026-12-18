@@ -116,6 +116,37 @@ test("discoverSiblings matches the station unique id on a multi-door gateway", (
   });
 });
 
+test("discoverSiblings takes the door button the camera names on its device", () => {
+  const smartap = {
+    states: {
+      "camera.front": {
+        attributes: { station_id: "", unlock_button_entity_id: "button.open_door" },
+      },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "button.open_door": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.ringing": { device_id: "station", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(smartap, "camera.front").unlockButton, "button.open_door");
+});
+
+test("a named door button on another device is ignored", () => {
+  const elsewhere = {
+    states: {
+      "camera.front": {
+        attributes: { station_id: "", unlock_button_entity_id: "button.other" },
+      },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "button.other": { device_id: "elsewhere", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(elsewhere, "camera.front").unlockButton, undefined);
+});
+
 test("multi-door unlock discovery fails closed without a station id", () => {
   const ambiguous = {
     entities: {

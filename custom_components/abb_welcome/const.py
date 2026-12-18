@@ -16,10 +16,20 @@ CONF_GATEWAY_PROFILE = "gateway_profile"
 
 GATEWAY_PROFILE_WEB_ADMIN = "web_admin"
 GATEWAY_PROFILE_APP_MANAGED = "app_managed"
+GATEWAY_PROFILE_SMARTAP_LOCAL = "smartap_local"
 GATEWAY_PROFILES = (
     GATEWAY_PROFILE_WEB_ADMIN,
     GATEWAY_PROFILE_APP_MANAGED,
+    GATEWAY_PROFILE_SMARTAP_LOCAL,
 )
+
+# Smart Access Point local API (MQTT); the address is CONF_GATEWAY_IP.
+CONF_SMARTAP_PORT = "smartap_port"
+CONF_SMARTAP_USERNAME = "smartap_username"
+CONF_SMARTAP_PASSWORD = "smartap_password"
+# Optional SIP account on the Smart AP's SIP server, for real-time rings.
+CONF_SMARTAP_SIP_USERNAME = "smartap_sip_username"
+CONF_SMARTAP_SIP_PASSWORD = "smartap_sip_password"
 
 GEO_URL = "https://geo.mybuildings.abb.com"
 DEFAULT_PORTAL_URL = "https://api.eu.mybuildings.abb.com"
@@ -131,6 +141,14 @@ GATEWAY_CAPABILITIES = {
         admin_available=False,
         topology_refresh=False,
         model="App-managed indoor station",
+        default_unlock_strategy=UNLOCK_STRATEGY_STANDARD,
+    ),
+    GATEWAY_PROFILE_SMARTAP_LOCAL: GatewayCapabilities(
+        probe_port=1883,
+        approval_method="none",
+        admin_available=False,
+        topology_refresh=False,
+        model="Smart Access Point (local API)",
         default_unlock_strategy=UNLOCK_STRATEGY_STANDARD,
     ),
 }

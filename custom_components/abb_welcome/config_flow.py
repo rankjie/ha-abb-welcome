@@ -35,6 +35,11 @@ from .const import (
     CONF_GATEWAY_IP,
     CONF_GATEWAY_PASSWORD,
     CONF_GATEWAY_PROFILE,
+    CONF_SMARTAP_PASSWORD,
+    CONF_SMARTAP_PORT,
+    CONF_SMARTAP_SIP_PASSWORD,
+    CONF_SMARTAP_SIP_USERNAME,
+    CONF_SMARTAP_USERNAME,
     CONF_GATEWAY_UUID_OVERRIDE,
     CONF_LAN_RTSP_HOST,
     CONF_LAN_RTSP_PORT,
@@ -50,6 +55,7 @@ from .const import (
     GATEWAY_CAPABILITIES,
     GATEWAY_CLIENT_TYPES,
     GATEWAY_PROFILE_APP_MANAGED,
+    GATEWAY_PROFILE_SMARTAP_LOCAL,
     GATEWAY_PROFILE_WEB_ADMIN,
     RING_VIDEO_SIZES,
     GATEWAY_PROFILES,
@@ -86,6 +92,13 @@ from .portal import (
 )
 from .pairing_report import PairingReport
 from .redaction import get_redacting_logger
+from .smartap import (
+    DEFAULT_SMARTAP_PORT,
+    SmartApAuthError,
+    SmartApError,
+    fetch_configuration,
+    smartap_serial,
+)
 
 _LOGGER = get_redacting_logger(__name__)
 _LOG_PREFIX = "[abb] "
@@ -168,6 +181,32 @@ STEP_PROFILE_DATA_SCHEMA = vol.Schema(
                 mode=selector.SelectSelectorMode.DROPDOWN,
             )
         )
+    }
+)
+
+STEP_SMARTAP_DATA_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_GATEWAY_IP): str,
+        vol.Required(CONF_SMARTAP_PORT, default=DEFAULT_SMARTAP_PORT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
+        vol.Required(CONF_SMARTAP_USERNAME): str,
+        vol.Required(CONF_SMARTAP_PASSWORD): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
+        vol.Optional(CONF_SMARTAP_SIP_USERNAME, default=""): str,
+        vol.Optional(CONF_SMARTAP_SIP_PASSWORD, default=""): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
+    }
+)
+
+STEP_SMARTAP_SIP_SCHEMA = vol.Schema(
+    {
+        vol.Optional(CONF_SMARTAP_SIP_USERNAME, default=""): str,
+        vol.Optional(CONF_SMARTAP_SIP_PASSWORD, default=""): selector.TextSelector(
+            selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
     }
 )
 
@@ -481,11 +520,70 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     errors={"base": "invalid_profile"},
                 )
             self._gateway_profile = profile
+            if profile == GATEWAY_PROFILE_SMARTAP_LOCAL:
+                return await self.async_step_smartap()
             return await self.async_step_credentials()
 
         return self.async_show_form(
             step_id="user",
             data_schema=STEP_PROFILE_DATA_SCHEMA,
+        )
+
+    async def async_step_smartap(
+        self, user_input: dict | None = None
+    ) -> ConfigFlowResult:
+        """Connect to the Smart Access Point's local API and read its model."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            host = str(user_input[CONF_GATEWAY_IP]).strip()
+            port = int(user_input[CONF_SMARTAP_PORT])
+            # The Smart AP stores user names in lower case and rejects any
+            # other spelling at the MQTT login.
+            username = str(user_input[CONF_SMARTAP_USERNAME]).strip().lower()
+            password = str(user_input[CONF_SMARTAP_PASSWORD])
+            try:
+                config = await self.hass.async_add_executor_job(
+                    fetch_configuration, host, port, username, password
+                )
+            except SmartApAuthError:
+                errors["base"] = "invalid_auth"
+            except SmartApError:
+                errors["base"] = "cannot_connect"
+            else:
+                serial = smartap_serial(config)
+                if not serial:
+                    errors["base"] = "cannot_connect"
+                else:
+                    await self.async_set_unique_id(serial)
+                    self._abort_if_unique_id_configured()
+                    return self.async_create_entry(
+                        title=f"Smart Access Point ({host})",
+                        data={
+                            CONF_GATEWAY_PROFILE: GATEWAY_PROFILE_SMARTAP_LOCAL,
+                            CONF_GATEWAY_IP: host,
+                            CONF_SMARTAP_PORT: port,
+                            CONF_SMARTAP_USERNAME: username,
+                            CONF_SMARTAP_PASSWORD: password,
+                            CONF_SMARTAP_SIP_USERNAME: str(
+                                user_input.get(CONF_SMARTAP_SIP_USERNAME) or ""
+                            ).strip(),
+                            CONF_SMARTAP_SIP_PASSWORD: str(
+                                user_input.get(CONF_SMARTAP_SIP_PASSWORD) or ""
+                            ),
+                            "gateway_uuid": serial,
+                        },
+                    )
+        return self.async_show_form(
+            step_id="smartap",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_SMARTAP_DATA_SCHEMA,
+                {
+                    key: value
+                    for key, value in (user_input or {}).items()
+                    if key not in (CONF_SMARTAP_PASSWORD, CONF_SMARTAP_SIP_PASSWORD)
+                },
+            ),
+            errors=errors,
         )
 
     async def async_step_credentials(
@@ -1343,7 +1441,33 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
 
+    def _async_step_smartap_sip(self, user_input: dict | None) -> ConfigFlowResult:
+        """The only option of a Smart AP entry: its SIP account for rings."""
+        current = {**self._entry.data, **self._entry.options}
+        if user_input is not None:
+            username = str(user_input.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
+            password = str(user_input.get(CONF_SMARTAP_SIP_PASSWORD) or "")
+            if username and not password:
+                # An empty password field keeps the stored one.
+                password = str(current.get(CONF_SMARTAP_SIP_PASSWORD) or "")
+            return self.async_create_entry(
+                title="",
+                data={
+                    CONF_SMARTAP_SIP_USERNAME: username,
+                    CONF_SMARTAP_SIP_PASSWORD: password if username else "",
+                },
+            )
+        return self.async_show_form(
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                STEP_SMARTAP_SIP_SCHEMA,
+                {CONF_SMARTAP_SIP_USERNAME: current.get(CONF_SMARTAP_SIP_USERNAME, "")},
+            ),
+        )
+
     async def async_step_init(self, user_input: dict | None = None) -> ConfigFlowResult:
+        if gateway_profile(self._entry.data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+            return self._async_step_smartap_sip(user_input)
         errors: dict[str, str] = {}
         is_app_managed = (
             gateway_profile(self._entry.data) == GATEWAY_PROFILE_APP_MANAGED

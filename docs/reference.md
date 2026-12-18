@@ -82,6 +82,8 @@ specific SIP ring. An outcome from a previous call cannot overwrite a new ring.
 ## Ring event
 
 Every incoming SIP ring fires `abb_welcome_ring` on the Home Assistant event bus.
+A Smart Access Point local API entry fires it too, with a `source` field (see
+[Smart Access Point local API](setup.md#smart-access-point-local-api)).
 
 Example payload:
 

@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Choose ABB Welcome device type",
-        "description": "Choose **Web-admin IP gateway** for an ABB 83342/MRANGE gateway with a local web admin. Choose **App-managed indoor station** for an M2240x/ASI22 Wi-Fi station or an IP touch panel paired through the MyBuildings/Welcome app.",
+        "description": "Choose **Web-admin IP gateway** for an ABB 83342/MRANGE gateway with a local web admin. Choose **App-managed indoor station** for an M2240x/ASI22 Wi-Fi station or an IP touch panel paired through the MyBuildings/Welcome app. Choose **Smart Access Point (local API)** for a Welcome IP Smart Access Point with its local API enabled: ring detection and door opening over MQTT in your network, no MyBuildings account, no video.",
         "data": {
           "gateway_profile": "Device type"
         }
@@ -54,6 +54,22 @@
         "data": {
           "dtmf_unlock_code": "Door opener code",
           "dtmf_second_lock_code": "Second lock opener code"
+        }
+      },
+      "smartap": {
+        "title": "Smart Access Point local API",
+        "description": "Enable the local API on the Smart Access Point under Preferences → Connections & APIs → Local API & SIP configuration, and create a user with API access. Assign the outdoor stations to that user in the user management, otherwise the API does not list them. Port 1883 is the unencrypted MQTT port; port 8883 needs a client certificate and is not supported. Optional: a SIP account on the Smart AP's SIP server gives real-time rings (the local API reports a call only when it has ended). See the setup guide for the Smart AP settings this needs.",
+        "data": {
+          "gateway_ip": "Smart Access Point IP address",
+          "smartap_port": "MQTT port",
+          "smartap_username": "API user name",
+          "smartap_password": "API user password",
+          "smartap_sip_username": "SIP account (optional)",
+          "smartap_sip_password": "SIP password"
+        },
+        "data_description": {
+          "smartap_username": "As shown in the Smart AP user management. It is stored in lower case.",
+          "smartap_sip_username": "For example 0010102. Leave empty to use the local API only."
         }
       }
     },
@@ -110,7 +126,12 @@
           "lan_rtsp_port": "Preferred LAN RTSP proxy port",
           "allow_pickup": "Allow pickup from streams",
           "ring_video_size": "Video size taken from a ringing station",
-          "camera_still_image": "Show the last station screenshot as the camera still image"
+          "camera_still_image": "Show the last station screenshot as the camera still image",
+          "smartap_sip_username": "SIP account (Smart Access Point)",
+          "smartap_sip_password": "SIP password (empty keeps the stored one)"
+        },
+        "data_description": {
+          "smartap_sip_username": "Smart Access Point entries only: SIP account for real-time rings. Leave empty to turn SIP off."
         }
       }
     },
@@ -124,7 +145,8 @@
     "gateway_profile": {
       "options": {
         "web_admin": "Web-admin IP gateway (83342 / MRANGE)",
-        "app_managed": "App-managed indoor station (M2240x / ASI22, IP touch)"
+        "app_managed": "App-managed indoor station (M2240x / ASI22, IP touch)",
+        "smartap_local": "Smart Access Point (local API, ring and door only)"
       }
     },
     "pending_pairing_action": {

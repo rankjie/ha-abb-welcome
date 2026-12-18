@@ -29,6 +29,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up the realtime ring binary_sensor."""
+    from .smartap import is_smartap_entry
+
+    if is_smartap_entry(entry.data):
+        from .smartap_entities import async_setup_smartap_binary_sensors
+
+        await async_setup_smartap_binary_sensors(hass, entry, async_add_entities)
+        return
     data = hass.data[DOMAIN][entry.entry_id]
     if "sip_listener" not in data:
         return

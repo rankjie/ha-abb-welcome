@@ -356,7 +356,15 @@ export function discoverSiblings(hassLike, cameraEntityId) {
     typeof rawStationId === "string" || typeof rawStationId === "number"
       ? String(rawStationId).trim()
       : "";
-  if (stationKey && unlockCandidates.length) {
+  // A camera that names its door button, such as a Smart Access Point
+  // station's, is taken at its word when that button is on its device.
+  const namedUnlock = attributes && attributes.unlock_button_entity_id;
+  if (
+    typeof namedUnlock === "string" &&
+    unlockCandidates.some(([entityId]) => entityId === namedUnlock)
+  ) {
+    unlockButton = namedUnlock;
+  } else if (stationKey && unlockCandidates.length) {
     const attributed = unlockCandidates.flatMap(([entityId, entry]) => {
       const state = hassLike.states && hassLike.states[entityId];
       const raw = state && state.attributes && state.attributes.station_id;
