@@ -84,6 +84,23 @@ class TestSmartApCamera(unittest.TestCase):
         # The local API's door button, not a SIP unlock.
         self.assertEqual(cam._unlock_unique_id, f"{_SERIAL}_open_door")
 
+    def test_the_camera_names_its_door_button_and_ring_sensor_for_the_card(self) -> None:
+        (cam,) = self._setup(_entry())
+        ids = {
+            ("button", f"{_SERIAL}_open_door"): "button.open_door",
+            ("binary_sensor", f"{_SERIAL}_ringing"): "binary_sensor.ringing",
+        }
+        registry = types.SimpleNamespace(
+            async_get_entity_id=lambda domain, _platform, unique_id: ids.get(
+                (domain, unique_id)
+            )
+        )
+        with mock.patch.object(self.camera.er, "async_get", return_value=registry):
+            attrs = cam.extra_state_attributes
+
+        self.assertEqual(attrs["unlock_button_entity_id"], "button.open_door")
+        self.assertEqual(attrs["ring_sensor_entity_id"], "binary_sensor.ringing")
+
     def test_a_ring_sets_the_calling_account_the_stream_takes(self) -> None:
         entry = _entry()
         (cam,) = self._setup(entry)

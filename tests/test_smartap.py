@@ -608,6 +608,23 @@ def test_reconfigure_moves_the_entry_to_a_new_address_and_user(monkeypatch) -> N
     assert flow.hass.config_entries.reloaded == ["entry-1"]
 
 
+def test_a_title_the_user_chose_survives_reauth_and_reconfigure(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow, entry, _calls = _existing_flow(module, monkeypatch)
+    entry.title = "Front door"
+
+    _run(flow.async_step_reauth_confirm({module.CONF_SMARTAP_PASSWORD: "new"}))
+    assert entry.title == "Front door"
+
+    _run(flow.async_step_reconfigure({
+        module.CONF_GATEWAY_IP: "192.0.2.99",
+        module.CONF_SMARTAP_PORT: 1883,
+        module.CONF_SMARTAP_USERNAME: "apiuser",
+        module.CONF_SMARTAP_PASSWORD: "",
+    }))
+    assert entry.title == "Front door"
+
+
 def test_reconfigure_refuses_another_smart_access_point(monkeypatch) -> None:
     module = _load_config_flow()
     flow, entry, _calls = _existing_flow(module, monkeypatch, serial="OTHER-SERIAL")

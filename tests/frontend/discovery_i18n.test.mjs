@@ -116,26 +116,23 @@ test("discoverSiblings matches the station unique id on a multi-door gateway", (
   });
 });
 
-test("discoverSiblings takes the door button the camera names on its device", () => {
+// hass.entities comes from list_for_display, which has no unique_id.
+test("discoverSiblings takes the door button and ring sensor the camera names", () => {
   const smartap = {
     states: {
       "camera.front": {
-        attributes: { station_id: "", unlock_button_entity_id: "button.open_door" },
+        attributes: {
+          station_id: "",
+          unlock_button_entity_id: "button.open_door",
+          ring_sensor_entity_id: "binary_sensor.ringing",
+        },
       },
     },
     entities: {
       "camera.front": { device_id: "station", platform: "abb_welcome" },
       "button.open_door": { device_id: "station", platform: "abb_welcome" },
-      "binary_sensor.door_lock": {
-        device_id: "station",
-        platform: "abb_welcome",
-        unique_id: "101807A7F04AAA0_door_lock",
-      },
-      "binary_sensor.ringing": {
-        device_id: "station",
-        platform: "abb_welcome",
-        unique_id: "101807A7F04AAA0_ringing",
-      },
+      "binary_sensor.door_lock": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.ringing": { device_id: "station", platform: "abb_welcome" },
     },
   };
   assert.deepEqual(discoverSiblings(smartap, "camera.front"), {
@@ -144,15 +141,30 @@ test("discoverSiblings takes the door button the camera names on its device", ()
   });
 });
 
-test("two binary sensors without a ring unique id give no ring sensor", () => {
+test("two binary sensors and no named ring sensor give no ring sensor", () => {
   const ambiguous = {
     entities: {
       "camera.front": { device_id: "station", platform: "abb_welcome" },
-      "binary_sensor.a": { device_id: "station", platform: "abb_welcome", unique_id: "x_a" },
-      "binary_sensor.b": { device_id: "station", platform: "abb_welcome", unique_id: "x_b" },
+      "binary_sensor.a": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.b": { device_id: "station", platform: "abb_welcome" },
     },
   };
   assert.equal(discoverSiblings(ambiguous, "camera.front").ringSensor, undefined);
+});
+
+test("a named ring sensor on another device is ignored", () => {
+  const elsewhere = {
+    states: {
+      "camera.front": { attributes: { ring_sensor_entity_id: "binary_sensor.other" } },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.other": { device_id: "elsewhere", platform: "abb_welcome" },
+      "binary_sensor.a": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.b": { device_id: "station", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(elsewhere, "camera.front").ringSensor, undefined);
 });
 
 test("a Smart Access Point ring matches its camera by the calling SIP account", () => {

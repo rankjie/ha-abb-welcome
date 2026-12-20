@@ -407,16 +407,19 @@ export function discoverSiblings(hassLike, cameraEntityId) {
 
   // Ringing is gateway-wide today. Ambiguity must degrade to no automatic
   // choice, just like unlock, rather than wiring an unrelated sensor.
-  // A Smart Access Point station also has a door lock sensor on its device;
-  // the ring sensors of every profile have a unique id ending in "_ringing".
-  const ringSensors =
-    ringCandidates.length > 1
-      ? ringCandidates.filter(([, entry]) =>
-          String(entry.unique_id || "").endsWith("_ringing")
-        )
-      : ringCandidates;
-  const ringSensor =
-    ringSensors.length === 1 ? ringSensors[0][0] : undefined;
+  // A camera that names its ring sensor, such as a Smart Access Point
+  // station's next to its door lock sensor, is taken at its word when that
+  // sensor is on its device. hass.entities carries no unique id to tell them.
+  const namedRing = attributes && attributes.ring_sensor_entity_id;
+  let ringSensor;
+  if (
+    typeof namedRing === "string" &&
+    ringCandidates.some(([entityId]) => entityId === namedRing)
+  ) {
+    ringSensor = namedRing;
+  } else if (ringCandidates.length === 1) {
+    ringSensor = ringCandidates[0][0];
+  }
   return { unlockButton, ringSensor };
 }
 

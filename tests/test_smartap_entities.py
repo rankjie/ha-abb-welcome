@@ -413,6 +413,8 @@ class TestSipAccountRejected(unittest.IsolatedAsyncioTestCase):
             {"entry": "Smart Access Point (192.0.2.20)", "account": "0010102"},
         )
         delete.assert_called_once_with(hass, DOMAIN, issue_id)
+        # The repair says rings then come from the local API again.
+        self.assertTrue(runtime.sip_auth_rejected)
 
 
 class TestListenerStopsOnRejectedAccount(unittest.IsolatedAsyncioTestCase):
@@ -467,7 +469,10 @@ class TestRingingSensor(unittest.TestCase):
     def setUp(self) -> None:
         entry = _entry()
         entry.runtime_data = types.SimpleNamespace(
-            connected=True, stations=[_station()], sip_listener=object()
+            connected=True,
+            stations=[_station()],
+            sip_listener=object(),
+            sip_auth_rejected=False,
         )
         self.sensor = entities.SmartApRingingSensor(entry, _station())
         self.sensor.hass = object()
@@ -513,6 +518,17 @@ class TestRingingSensor(unittest.TestCase):
             self.sensor.extra_state_attributes["source"], "smartap_local_api"
         )
         self.assertNotIn("ring_status", self.sensor.extra_state_attributes)
+
+    def test_the_api_report_is_the_ring_again_once_sip_is_rejected(self) -> None:
+        report = [(_station().call_path, {"status": 0, "block": 1, "floor": 1, "room": 1})]
+        self.sensor._handle_updates(report)
+        self.assertEqual(self.sensor.extra_state_attributes, {})
+
+        self.sensor._runtime.sip_auth_rejected = True
+        self.sensor._handle_updates(report)
+        self.assertEqual(
+            self.sensor.extra_state_attributes["source"], "smartap_local_api"
+        )
 
 
 if __name__ == "__main__":

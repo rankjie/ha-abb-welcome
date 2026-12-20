@@ -97,6 +97,8 @@ class SmartApRuntime:
     sip_listener: Any = None
     # The camera's door; a ring sets its station_id to the calling SIP account.
     camera_door: Any = None
+    # The Smart AP rejected the SIP account: the API's report is the ring again.
+    sip_auth_rejected: bool = False
 
 
 def signal_updates(entry_id: str) -> str:
@@ -299,6 +301,7 @@ def _async_start_sip(
     @callback
     def _on_auth_rejected() -> None:
         # The local API keeps working; the options hold the SIP account.
+        runtime.sip_auth_rejected = True
         ir.async_create_issue(
             hass,
             DOMAIN,
@@ -403,7 +406,11 @@ class _SmartApEntity:
         used as rings when SIP rings can be assigned to this station.
         """
         runtime = self._runtime
-        if runtime.sip_listener is not None and sip_ring_station(runtime.stations) is not None:
+        if (
+            runtime.sip_listener is not None
+            and not runtime.sip_auth_rejected
+            and sip_ring_station(runtime.stations) is not None
+        ):
             return []
         path = self._station.call_path
         rings = []

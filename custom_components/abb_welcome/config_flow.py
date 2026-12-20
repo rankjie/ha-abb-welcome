@@ -623,11 +623,11 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
     def _async_smartap_saved(
         self, entry: ConfigEntry, data: dict, reason: str
     ) -> ConfigFlowResult:
-        self.hass.config_entries.async_update_entry(
-            entry,
-            data=data,
-            title=f"Smart Access Point ({data[CONF_GATEWAY_IP]})",
-        )
+        # A title the user chose stays; the default follows the address.
+        title = entry.title
+        if title == f"Smart Access Point ({entry.data.get(CONF_GATEWAY_IP)})":
+            title = f"Smart Access Point ({data[CONF_GATEWAY_IP]})"
+        self.hass.config_entries.async_update_entry(entry, data=data, title=title)
         # async_schedule_reload is newer than the oldest supported core.
         self.hass.async_create_task(
             self.hass.config_entries.async_reload(entry.entry_id)
