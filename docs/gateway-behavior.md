@@ -29,8 +29,10 @@ failure, start with the last one you can confirm.
   [programmable-button test][programmable], a real ring reached the listener,
   but the panel's button press produced no SIP frames. HA cannot turn an
   unobserved press into an event.
-- **IP touch with Smart Access Point.** Pair with the [indoor panel][panel]. A Smart
-  Access Point alone is not a supported gateway endpoint. On the [reported
+- **IP touch with Smart Access Point.** Pair with the [indoor panel][panel], or
+  use the [Smart Access Point local API](setup.md#smart-access-point-local-api)
+  profile: ring and door over the local API, and with a SIP account on the
+  Smart AP's SIP server real-time rings and a live picture while it rings. On the [reported
   IP touch installation][touch], the station acknowledged a normal MESSAGE
   without opening. A configured opener code in a call worked for the primary
   lock. The [separate actuator report][actuator] describes a different

@@ -538,6 +538,7 @@ class SipListener:
         on_message_diagnostic: FrameCallback | None = None,
         custom_media_crypto: bool = False,
         ring_video_size: str = RING_VIDEO_SIZE_FIRST,
+        on_auth_rejected: Callable[[], None] | None = None,
     ) -> None:
         if transport not in ("tls", "tcp"):
             raise ValueError("transport must be 'tls' or 'tcp'")
@@ -554,6 +555,10 @@ class SipListener:
         self._on_frame = on_frame
         self._on_message = on_message
         self._on_message_diagnostic = on_message_diagnostic
+        # With this set, a REGISTER the server rejects for its credentials
+        # ends the listener instead of being retried: the same password
+        # cannot succeed, and a server may lock an account that keeps failing.
+        self._on_auth_rejected = on_auth_rejected
         self._message_diagnostics_until = 0.0
         self.custom_media_crypto = custom_media_crypto
         # Read on each accepted ring, so an options change applies to the next.
@@ -1017,6 +1022,18 @@ class SipListener:
                 if self._state == "registered":
                     attempt = 0
                 self._set_state("disconnected")
+                if (
+                    self._on_auth_rejected is not None
+                    and isinstance(err, RegisterRejectedError)
+                    and err.status_code in (401, 403, 407)
+                ):
+                    _LOGGER.warning(
+                        "[abb] SIP listener: account rejected (code %d); "
+                        "not retrying",
+                        err.status_code,
+                    )
+                    self._on_auth_rejected()
+                    break
                 delay = RECONNECT_BACKOFF[min(attempt, len(RECONNECT_BACKOFF) - 1)]
                 label, code = _listener_error_label(err)
                 _LOGGER.warning(

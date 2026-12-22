@@ -116,6 +116,81 @@ test("discoverSiblings matches the station unique id on a multi-door gateway", (
   });
 });
 
+// hass.entities comes from list_for_display, which has no unique_id.
+test("discoverSiblings takes the door button and ring sensor the camera names", () => {
+  const smartap = {
+    states: {
+      "camera.front": {
+        attributes: {
+          station_id: "",
+          unlock_button_entity_id: "button.open_door",
+          ring_sensor_entity_id: "binary_sensor.ringing",
+        },
+      },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "button.open_door": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.door_lock": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.ringing": { device_id: "station", platform: "abb_welcome" },
+    },
+  };
+  assert.deepEqual(discoverSiblings(smartap, "camera.front"), {
+    unlockButton: "button.open_door",
+    ringSensor: "binary_sensor.ringing",
+  });
+});
+
+test("two binary sensors and no named ring sensor give no ring sensor", () => {
+  const ambiguous = {
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.a": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.b": { device_id: "station", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(ambiguous, "camera.front").ringSensor, undefined);
+});
+
+test("a named ring sensor on another device is ignored", () => {
+  const elsewhere = {
+    states: {
+      "camera.front": { attributes: { ring_sensor_entity_id: "binary_sensor.other" } },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.other": { device_id: "elsewhere", platform: "abb_welcome" },
+      "binary_sensor.a": { device_id: "station", platform: "abb_welcome" },
+      "binary_sensor.b": { device_id: "station", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(elsewhere, "camera.front").ringSensor, undefined);
+});
+
+test("a Smart Access Point ring matches its camera by the calling SIP account", () => {
+  const ring = (ring_status) => ({
+    state: "off",
+    attributes: { caller_user: "0010101", call_id: "c1", source: "smartap_sip", ring_status },
+  });
+  assert.equal(ringMatchesStation(ring("ringing"), "0010101"), true);
+  assert.equal(ringMatchesStation(ring("cancelled"), "0010101"), false);
+});
+
+test("a named door button on another device is ignored", () => {
+  const elsewhere = {
+    states: {
+      "camera.front": {
+        attributes: { station_id: "", unlock_button_entity_id: "button.other" },
+      },
+    },
+    entities: {
+      "camera.front": { device_id: "station", platform: "abb_welcome" },
+      "button.other": { device_id: "elsewhere", platform: "abb_welcome" },
+    },
+  };
+  assert.equal(discoverSiblings(elsewhere, "camera.front").unlockButton, undefined);
+});
+
 test("multi-door unlock discovery fails closed without a station id", () => {
   const ambiguous = {
     entities: {

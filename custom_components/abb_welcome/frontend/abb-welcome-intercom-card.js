@@ -356,7 +356,15 @@ export function discoverSiblings(hassLike, cameraEntityId) {
     typeof rawStationId === "string" || typeof rawStationId === "number"
       ? String(rawStationId).trim()
       : "";
-  if (stationKey && unlockCandidates.length) {
+  // A camera that names its door button, such as a Smart Access Point
+  // station's, is taken at its word when that button is on its device.
+  const namedUnlock = attributes && attributes.unlock_button_entity_id;
+  if (
+    typeof namedUnlock === "string" &&
+    unlockCandidates.some(([entityId]) => entityId === namedUnlock)
+  ) {
+    unlockButton = namedUnlock;
+  } else if (stationKey && unlockCandidates.length) {
     const attributed = unlockCandidates.flatMap(([entityId, entry]) => {
       const state = hassLike.states && hassLike.states[entityId];
       const raw = state && state.attributes && state.attributes.station_id;
@@ -399,8 +407,19 @@ export function discoverSiblings(hassLike, cameraEntityId) {
 
   // Ringing is gateway-wide today. Ambiguity must degrade to no automatic
   // choice, just like unlock, rather than wiring an unrelated sensor.
-  const ringSensor =
-    ringCandidates.length === 1 ? ringCandidates[0][0] : undefined;
+  // A camera that names its ring sensor, such as a Smart Access Point
+  // station's next to its door lock sensor, is taken at its word when that
+  // sensor is on its device. hass.entities carries no unique id to tell them.
+  const namedRing = attributes && attributes.ring_sensor_entity_id;
+  let ringSensor;
+  if (
+    typeof namedRing === "string" &&
+    ringCandidates.some(([entityId]) => entityId === namedRing)
+  ) {
+    ringSensor = namedRing;
+  } else if (ringCandidates.length === 1) {
+    ringSensor = ringCandidates[0][0];
+  }
   return { unlockButton, ringSensor };
 }
 

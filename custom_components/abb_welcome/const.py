@@ -16,10 +16,20 @@ CONF_GATEWAY_PROFILE = "gateway_profile"
 
 GATEWAY_PROFILE_WEB_ADMIN = "web_admin"
 GATEWAY_PROFILE_APP_MANAGED = "app_managed"
+GATEWAY_PROFILE_SMARTAP_LOCAL = "smartap_local"
 GATEWAY_PROFILES = (
     GATEWAY_PROFILE_WEB_ADMIN,
     GATEWAY_PROFILE_APP_MANAGED,
+    GATEWAY_PROFILE_SMARTAP_LOCAL,
 )
+
+# Smart Access Point local API (MQTT); the address is CONF_GATEWAY_IP.
+CONF_SMARTAP_PORT = "smartap_port"
+CONF_SMARTAP_USERNAME = "smartap_username"
+CONF_SMARTAP_PASSWORD = "smartap_password"
+# Optional SIP account on the Smart AP's SIP server, for real-time rings.
+CONF_SMARTAP_SIP_USERNAME = "smartap_sip_username"
+CONF_SMARTAP_SIP_PASSWORD = "smartap_sip_password"
 
 GEO_URL = "https://geo.mybuildings.abb.com"
 DEFAULT_PORTAL_URL = "https://api.eu.mybuildings.abb.com"
@@ -99,6 +109,10 @@ APP_MANAGED_TOPOLOGY_REFRESH_ERROR = (
     "Door topology refresh is not supported for app-managed M2240x/ASI22 "
     "devices; re-pair the integration after topology changes"
 )
+SMARTAP_TOPOLOGY_REFRESH_ERROR = (
+    "A Smart Access Point entry reads its outdoor stations when it loads; "
+    "reload the entry after assigning stations to the API user"
+)
 TOPOLOGY_REFRESH_ACTION_REFRESH = "refresh"
 TOPOLOGY_REFRESH_ACTION_SKIP = "skip"
 TOPOLOGY_REFRESH_ACTION_ERROR = "error"
@@ -131,6 +145,14 @@ GATEWAY_CAPABILITIES = {
         admin_available=False,
         topology_refresh=False,
         model="App-managed indoor station",
+        default_unlock_strategy=UNLOCK_STRATEGY_STANDARD,
+    ),
+    GATEWAY_PROFILE_SMARTAP_LOCAL: GatewayCapabilities(
+        probe_port=1883,
+        approval_method="none",
+        admin_available=False,
+        topology_refresh=False,
+        model="Smart Access Point (local API)",
         default_unlock_strategy=UNLOCK_STRATEGY_STANDARD,
     ),
 }
@@ -198,6 +220,8 @@ def topology_refresh_error(data: Mapping[str, object]) -> str | None:
     """Return the user-facing refresh limitation, or None when supported."""
     if gateway_capabilities(data).topology_refresh:
         return None
+    if gateway_profile(data) == GATEWAY_PROFILE_SMARTAP_LOCAL:
+        return SMARTAP_TOPOLOGY_REFRESH_ERROR
     return APP_MANAGED_TOPOLOGY_REFRESH_ERROR
 
 

@@ -49,6 +49,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up ABB Welcome door buttons from a config entry."""
+    from .smartap import is_smartap_entry
+
+    if is_smartap_entry(entry.data):
+        from .smartap_entities import async_setup_smartap_buttons
+
+        await async_setup_smartap_buttons(hass, entry, async_add_entities)
+        return
     data = hass.data[DOMAIN][entry.entry_id]
     sip_client = data["sip_client"]
     coordinator: ABBWelcomeCoordinator | None = data.get("coordinator")

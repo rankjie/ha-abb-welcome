@@ -26,7 +26,10 @@ MyBuildings.
   - an ABB 83342 IP gateway, or another IP gateway with a web admin page
   - an M2240x Wi-Fi indoor station
   - a Busch-Jaeger IP touch panel
-- A MyBuildings account that already works with this device in the ABB Welcome app.
+  - a Welcome IP Smart Access Point with its local API enabled (ring, door and
+    a live picture while it rings, see [Smart Access Point local API](docs/setup.md#smart-access-point-local-api))
+- A MyBuildings account that already works with this device in the ABB Welcome app
+  (not needed for the Smart Access Point local API).
 - For an IP gateway, its web admin password.
 
 The models and firmware versions tested so far are listed in

@@ -25,6 +25,7 @@ import asyncio
 import re
 from collections.abc import Callable
 from http import HTTPStatus
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
@@ -140,6 +141,11 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
+    from .smartap import is_smartap_entry
+
+    if is_smartap_entry(entry.data):
+        _setup_smartap_camera(hass, entry, async_add_entities)
+        return
     data = hass.data[DOMAIN][entry.entry_id]
     data.setdefault("camera_entities_by_entity_id", {})
     data.setdefault("camera_entities_by_station", {})
@@ -354,6 +360,63 @@ async def async_setup_entry(
             )
     if cameras:
         async_add_entities(cameras)
+
+
+def _setup_smartap_camera(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    """One camera for the Smart AP's outdoor station, live only while it rings.
+
+    The Smart AP cannot be called for video, so the stream only previews the
+    ring and never dials.
+    """
+    from .smartap import sip_ring_station
+    from .smartap_entities import _station_device_info
+
+    runtime = entry.runtime_data
+    station = sip_ring_station(runtime.stations)
+    if station is None or runtime.sip_listener is None:
+        return
+    # The station id is the SIP account the INVITE comes from; each ring
+    # sets it before it opens the stream window.
+    door = Door(name=station.name, address=station.serial)
+    runtime.camera_door = door
+    coordinator = StationStreamCoordinator(
+        hass=hass,
+        entry_id=entry.entry_id,
+        # Only its host is read: ring_only keeps the session from dialing.
+        dialer=SimpleNamespace(host=runtime.sip_listener.host),
+        incoming_listener=runtime.sip_listener,
+        door=door,
+        camera_index=None,
+        ring_only=True,
+    )
+    camera = ABBWelcomeCamera(
+        hass=hass,
+        entry_id=entry.entry_id,
+        coordinator=coordinator,
+        door=door,
+        gateway_uuid=entry.data.get("gateway_uuid", "unknown"),
+        camera_index=None,
+        camera_count=1,
+        station_type="",
+        can_unlock=None,
+        device_info=_station_device_info(station),
+        ring_only=True,
+    )
+    # The station's own device: the camera is its main feature.
+    camera._attr_name = None
+    # The local API's door button opens without answering the call.
+    camera._unlock_unique_id = f"{station.serial}_open_door"
+    # Its device also has a door lock sensor: name the ring sensor for the card.
+    camera._ring_unique_id = f"{station.serial}_ringing"
+    camera._ring_only_message = (
+        "This camera shows the door station only while it rings: the Smart "
+        "Access Point cannot be called for video."
+    )
+    async_add_entities([camera])
 
 
 def _go2rtc_url(hass: HomeAssistant) -> str | None:
@@ -836,6 +899,12 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
     # Last live frame of a ring and the portal screenshot it replaces.
     _ring_frame: bytes | None = None
     _ring_frame_replaces: str | None = None
+    # Unique id of the door button when it is not the gateway's station button.
+    _unlock_unique_id: str | None = None
+    # Unique id of a ring sensor on the camera's device that the card reads.
+    _ring_unique_id: str | None = None
+    # Why a ring-only door refuses a stream, when not for its indoor station.
+    _ring_only_message: str | None = None
 
     def __init__(
         self,
@@ -979,10 +1048,20 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         unlock_button = self._unlock_button_entity_id()
         if unlock_button:
             attrs["unlock_button_entity_id"] = unlock_button
+        if self._ring_unique_id is not None:
+            ring_sensor = er.async_get(self.hass).async_get_entity_id(
+                "binary_sensor", DOMAIN, self._ring_unique_id
+            )
+            if ring_sensor:
+                attrs["ring_sensor_entity_id"] = ring_sensor
         return attrs
 
     def _unlock_button_entity_id(self) -> str | None:
         """Return the station's door button, which the Scrypted lock presses."""
+        if self._unlock_unique_id is not None:
+            return er.async_get(self.hass).async_get_entity_id(
+                "button", DOMAIN, self._unlock_unique_id
+            )
         station_id = self._door.station_id
         if (
             not station_id
@@ -1541,6 +1620,8 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         self._on_armed_changed()
 
     def _stream_refused_message(self) -> str:
+        if self._ring_only and self._ring_only_message is not None:
+            return self._ring_only_message
         if self._ring_only:
             return (
                 "This door streams only while it rings or during its call: "
