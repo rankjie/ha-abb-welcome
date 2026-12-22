@@ -1787,3 +1787,103 @@ def test_web_admin_pairing_still_rejects_acl_without_doors() -> None:
     result = _run(flow._async_poll_acl_stages())
     assert result == "pairing_failed"
     assert flow._abort_reason == "acl_parse_failed"
+
+
+def test_app_managed_pairing_persists_acl_relays_across_reload() -> None:
+    module = _load_config_flow()
+    backing_store = {}
+    flow = _seed_pending_pairing(module, _FakeHass(backing_store))
+    flow._manual_authorize = True
+    acl_payload = "\n".join(
+        [
+            "encrypted-acl",
+            "[network]",
+            "domain=sip.example.invalid",
+            "systemtype=mrange",
+            "[outdoorstation_0]",
+            "name=Outdoor 1",
+            "address=sip:100000001@sip.example.invalid",
+            "type=1",
+            "[relay_0]",
+            "name=Main Gate",
+            "address=2",
+            "type=5",
+            "relayincall=1",
+        ]
+    )
+    module.poll_acl_update = lambda *args: acl_payload
+    module.parse_acl_update = lambda *args: (
+        "sip-password",
+        "sip.example.invalid",
+        [
+            {
+                "name": "Outdoor 1",
+                "address": "sip:100000001@sip.example.invalid",
+                "station_id": "100000001",
+                "type": "1",
+            }
+        ],
+    )
+
+    confirm = _run(flow.async_step_poll_acl())
+    assert confirm["step_id"] == "confirm"
+    assert "Main Gate" in confirm["description_placeholders"]["relay_hint"]
+    assert flow._relays == [{"name": "Main Gate", "address": "2"}]
+
+    # Relays survive a restart between ACL receipt and confirmation.
+    resumed = module.ABBWelcomeConfigFlow()
+    resumed.hass = _FakeHass(backing_store)
+    resumed._gateway_profile = module.GATEWAY_PROFILES[1]
+    _run(resumed.async_step_credentials())
+    _run(
+        resumed.async_step_pending_pairing(
+            {module.PENDING_PAIRING_ACTION: module.PENDING_PAIRING_ACTION_RESUME}
+        )
+    )
+    created = _run(resumed.async_step_confirm({}))
+    assert created["type"] == "create_entry"
+    assert created["data"]["relays"] == [{"name": "Main Gate", "address": "2"}]
+
+
+def test_pending_pairing_without_relays_key_stays_valid_and_omits_empty_relays() -> None:
+    module = _load_config_flow()
+    backing_store = {}
+    flow = _seed_pending_pairing(module, _FakeHass(backing_store))
+    flow._pending_pairing_phase = module.PENDING_PAIRING_PHASE_ACL_RECEIVED
+    flow._sip_password = "sip-password"
+    flow._sip_domain = "sip.example.invalid"
+    flow._doors = [
+        {
+            "name": "Outdoor 1",
+            "address": "sip:100000001@sip.example.invalid",
+            "station_id": "100000001",
+            "body": "1",
+            "index": 0,
+            "type": "1",
+        }
+    ]
+    _run(flow._async_save_pending_pairing())
+    # Simulate pending state saved before relays were persisted.
+    backing_store[module.PENDING_PAIRING_STORAGE_KEY].pop("relays", None)
+    assert module.ABBWelcomeConfigFlow._valid_pending_pairing(
+        backing_store[module.PENDING_PAIRING_STORAGE_KEY]
+    )
+
+    resumed = module.ABBWelcomeConfigFlow()
+    resumed.hass = _FakeHass(backing_store)
+    resumed._gateway_profile = module.GATEWAY_PROFILES[1]
+    _run(resumed.async_step_credentials())
+    confirm = _run(
+        resumed.async_step_pending_pairing(
+            {module.PENDING_PAIRING_ACTION: module.PENDING_PAIRING_ACTION_RESUME}
+        )
+    )
+    assert confirm["description_placeholders"]["relay_hint"] == ""
+    created = _run(resumed.async_step_confirm({}))
+    assert "relays" not in created["data"]
+
+    bad_pending = {
+        **backing_store.get(module.PENDING_PAIRING_STORAGE_KEY, flow._pending_pairing_data()),
+        "relays": [{"name": "Broken", "address": "not-a-number"}],
+    }
+    assert not module.ABBWelcomeConfigFlow._valid_pending_pairing(bad_pending)

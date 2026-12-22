@@ -47,12 +47,14 @@ falls back to Standard; another door is never selected silently.
 
 ## Relay actuators
 
-A relay actuator wired to the gateway (`relay_*` in the gateway's device list)
-gets its own button, named as on the gateway. Pressing it sends `b:<address>`
-to the gateway, the command the official app sends from its relay list. It places
-no call, and the unlock strategy does not apply to it. Relays are read from the gateway's admin
-device list, so they appear on web-admin entries after a reload or
-`abb_welcome.refresh_doors`; app-managed entries do not get relay buttons.
+A relay actuator wired to the system (`relay_*` in the gateway's device list or
+the pairing ACL) gets its own button, named as configured on the device.
+Pressing it sends `b:<address>` without placing a call (TCP port 5060 on
+web-admin gateways, SIP-TLS port 5061 on app-managed panels), matching the
+official app's relay list command. The unlock strategy does not apply to it.
+Web-admin entries also pick up relay changes after a reload or
+`abb_welcome.refresh_doors`; app-managed entries read relays during pairing and
+need re-pairing after topology changes.
 
 ## Door opener code
 

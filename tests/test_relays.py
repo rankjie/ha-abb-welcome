@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from test_second_lock import _button_module, _topology, const, sip_client
+from test_second_lock import _button_module, _topology, const, portal, sip_client
 
 # The issue reporter's getdevicelist shape, with names replaced.
 _DEVICE_LIST = (
@@ -155,3 +155,87 @@ def test_relay_button_switches_its_relay_and_surfaces_failure(monkeypatch, succe
         with pytest.raises(module.HomeAssistantError, match="Failed to switch relay"):
             asyncio.run(entity.async_press())
     assert calls == ["2"]
+
+
+def test_acl_relays_parses_numeric_addresses_and_skips_invalid_or_duplicate():
+    payload = "\n".join(
+        [
+            "encrypted-password",
+            "[network]",
+            "domain=example.invalid",
+            "systemtype=mrange",
+            "[outdoorstation_0]",
+            "name=Front",
+            "address=sip:100000001@example.invalid",
+            "type=1",
+            "[relay_0]",
+            "name=Gate",
+            "type=5",
+            "address=2",
+            "relayincall=1",
+            "[relay_1]",
+            "name=Garage",
+            "address=3@example.invalid",
+            "[relay_2]",
+            "address=sip:4@example.invalid",
+            "[relay_3]",
+            "name=Duplicate Gate",
+            "address=2",
+            "[relay_4]",
+            "name=Empty",
+            "address=",
+            "[relay_5]",
+            "name=Malformed",
+            "address=not-a-number",
+            "[relay_6]",
+            "name=UnicodeDigit",
+            "address=²",
+        ]
+    ) + "\x00\x00"
+    assert portal.acl_relays(payload) == [
+        {"name": "Gate", "address": "2"},
+        {"name": "Garage", "address": "3"},
+        {"name": "Relay 4", "address": "4"},
+    ]
+
+
+def test_acl_relays_handles_missing_or_invalid_ini():
+    assert portal.acl_relays("") == []
+    assert portal.acl_relays("encrypted-only") == []
+    assert portal.acl_relays("encrypted\n[unclosed") == []
+
+
+def test_relay_command_uses_tls_transport_for_app_managed_entries(monkeypatch):
+    client = sip_client.SIPClient(
+        "192.0.2.10",
+        "synthetic-user",
+        "synthetic-password",
+        "example.invalid",
+        doors=[{"name": "Front", "station_id": "100000001", "body": "1"}],
+        unlock_strategy="standard",
+        fast_transport="tls",
+    )
+    calls = []
+    sock = types.SimpleNamespace(close=lambda: calls.append("close"))
+
+    def build_socket(gw, timeout):
+        calls.append(("socket", gw.transport, gw.gw_port))
+        return sock, "192.0.2.20", 40000
+
+    monkeypatch.setattr(sip_client, "_build_socket", build_socket)
+    monkeypatch.setattr(
+        sip_client, "_register_client", lambda *_args: calls.append("register")
+    )
+    monkeypatch.setattr(
+        sip_client,
+        "_send_plain_message",
+        lambda *args: calls.append(("message", args[-2], args[-1]))
+        or sip_client.SipFrame("SIP/2.0 200 OK", [], b""),
+    )
+    assert client.trigger_relay("2") is True
+    assert calls == [
+        ("socket", "tls", 5061),
+        "register",
+        ("message", "sip:100000001@example.invalid;transport=tls", "b:2"),
+        "close",
+    ]

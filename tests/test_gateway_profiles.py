@@ -225,6 +225,12 @@ def test_diagnostics_redaction_uses_nested_lists_and_dicts() -> None:
                 "address": "sip:100000001@192.0.2.10",
             }
         ],
+        "relays": [
+            {
+                "name": "Private driveway gate",
+                "address": "2",
+            }
+        ],
         "nested": {
             "default_unlock_station_id": "station-front",
             "own_portal_uuid": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
@@ -234,6 +240,7 @@ def test_diagnostics_redaction_uses_nested_lists_and_dicts() -> None:
     rendered = repr(diagnostics._redact(private))
     assert "private-panel-local-id" not in rendered
     assert "Private front door" not in rendered
+    assert "Private driveway gate" not in rendered
     assert "100000001" not in rendered
     assert "192.0.2.10" not in rendered
     assert "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" not in rendered

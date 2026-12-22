@@ -10,7 +10,7 @@ MyBuildings.
 ## What you get
 
 - A **button** for each door, plus a second-lock button where the station has one.
-- A **button** for each relay actuator on the gateway (web-admin setups).
+- A **button** for each relay actuator configured on the gateway or indoor station.
 - A **camera** for each door station, with live video and audio.
 - A **talk button** in the live view.
 - An optional [ABB Welcome intercom card](docs/intercom-card.md) with on-demand

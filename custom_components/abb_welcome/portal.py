@@ -562,7 +562,47 @@ def _paired_permission(
     return "unknown"
 
 
-def _pairing_metadata(payload: str, sip_username: str) -> dict[str, str]:
+def _relay_address_from_acl(raw_address: str) -> str | None:
+    """Return the numeric relay address from an ACL ``address`` value, or None."""
+    value = raw_address.strip().strip("<>")
+    if not value:
+        return None
+    value = value.split("@", 1)[0].split(";", 1)[0].strip()
+    if value.lower().startswith(("sip:", "sips:")):
+        value = value.split(":", 1)[1].strip()
+    return value if value.isascii() and value.isdigit() else None
+
+
+def _extract_acl_relays(
+    config: configparser.ConfigParser, *, log_skipped: bool = False
+) -> list[dict[str, str]]:
+    """Return relay actuators from ``[relay_*]`` sections of an ACL INI."""
+    relays: list[dict[str, str]] = []
+    seen_addresses: set[str] = set()
+    for sec in config.sections():
+        if not sec.startswith("relay_"):
+            continue
+        raw_address = config.get(sec, "address", fallback="").strip()
+        if not raw_address:
+            continue
+        address = _relay_address_from_acl(raw_address)
+        if address is None:
+            if log_skipped:
+                _log(
+                    logging.WARNING,
+                    "Skipping ACL relay section with unsupported address format",
+                )
+            continue
+        if address in seen_addresses:
+            continue
+        seen_addresses.add(address)
+        raw_name = config.get(sec, "name", fallback="").strip()
+        name = repair_utf8_mojibake(raw_name) or f"Relay {address}"
+        relays.append({"name": name, "address": address})
+    return relays
+
+
+def _pairing_metadata(payload: str, sip_username: str) -> dict[str, Any]:
     # Only the INI after the encrypted SIP password describes capabilities.
     try:
         raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
@@ -584,6 +624,13 @@ def _pairing_metadata(payload: str, sip_username: str) -> dict[str, str]:
         "conversation_permission": _paired_permission(
             config, sip_username, "conversation"
         ),
+        "relay_count": len(_extract_acl_relays(config)),
+        "second_lock_doors": sum(
+            1
+            for sec in config.sections()
+            if sec.startswith("outdoorstation_")
+            and config.get(sec, "secondunlock", fallback="").strip() == "1"
+        ),
     }
 
 
@@ -594,7 +641,7 @@ def read_pairing_diagnostics(
     own_uuid: str,
     panel_uuid: str,
     sip_username: str,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Read the most recent retained ACL addressed to this client by its panel."""
     if not all((cert_pem, key_pem, own_uuid, panel_uuid, sip_username)):
         return {"status": "missing_pairing_identity"}
@@ -798,22 +845,31 @@ def poll_acl_update(
         _cleanup(temps)
 
 
-def acl_system_type(payload: str) -> str:
-    """Return the ``[network] systemtype`` of an ACL-update payload, or ""."""
+def _parse_acl_config(payload: str) -> configparser.ConfigParser | None:
+    """Parse the INI body after the encrypted SIP password, or return None."""
+    lines = payload.splitlines()
+    if len(lines) < 2:
+        return None
     config = configparser.ConfigParser(interpolation=None)
     try:
-        config.read_string("\n".join(payload.splitlines()[1:]).replace("\x00", ""))
+        config.read_string("\n".join(lines[1:]).replace("\x00", ""))
     except configparser.Error:
+        return None
+    return config
+
+
+def acl_system_type(payload: str) -> str:
+    """Return the ``[network] systemtype`` of an ACL-update payload, or ""."""
+    config = _parse_acl_config(payload)
+    if config is None:
         return ""
     return config.get("network", "systemtype", fallback="").strip()
 
 
 def acl_local_id(payload: str) -> str:
     """Return the ``[network] localid`` of an ACL-update payload, or ""."""
-    config = configparser.ConfigParser(interpolation=None)
-    try:
-        config.read_string("\n".join(payload.splitlines()[1:]).replace("\x00", ""))
-    except configparser.Error:
+    config = _parse_acl_config(payload)
+    if config is None:
         return ""
     return config.get("network", "localid", fallback="").strip()
 
@@ -824,15 +880,24 @@ def acl_client_permissions(payload: str, sip_username: str) -> dict[str, str]:
     ``unknown`` means the ACL has no single ``[user_N]`` section for
     ``sip_username`` with a yes/no value for that key.
     """
-    config = configparser.ConfigParser(interpolation=None)
-    try:
-        config.read_string("\n".join(payload.splitlines()[1:]).replace("\x00", ""))
-    except configparser.Error:
+    config = _parse_acl_config(payload)
+    if config is None:
         return {key: "unknown" for key in CLIENT_PERMISSION_KEYS}
     return {
         key: _paired_permission(config, sip_username, key)
         for key in CLIENT_PERMISSION_KEYS
     }
+
+
+def acl_relays(payload: str) -> list[dict[str, str]]:
+    """Return relay actuators from ``[relay_*]`` sections of an ACL payload."""
+    config = _parse_acl_config(payload)
+    if config is None:
+        return []
+    relays = _extract_acl_relays(config, log_skipped=True)
+    if relays:
+        _log(logging.INFO, "ACL-update parsed: %d relay(s)", len(relays))
+    return relays
 
 
 def parse_acl_update(

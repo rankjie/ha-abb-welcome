@@ -50,7 +50,7 @@
       },
       "confirm": {
         "title": "Confirm Setup",
-        "description": "Pairing complete.\n\nSIP user: `{sip_username}@{sip_domain}`\nDoors discovered ({door_count}):\n\n{door_names}{opener_code_hint}{permission_hint}",
+        "description": "Pairing complete.\n\nSIP user: `{sip_username}@{sip_domain}`\nDoors discovered ({door_count}):\n\n{door_names}{relay_hint}{opener_code_hint}{permission_hint}",
         "data": {
           "dtmf_unlock_code": "Door opener code",
           "dtmf_second_lock_code": "Second lock opener code"

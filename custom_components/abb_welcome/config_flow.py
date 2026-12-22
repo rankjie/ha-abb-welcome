@@ -75,6 +75,7 @@ from .portal import (
     PortalError,
     acl_client_permissions,
     acl_local_id,
+    acl_relays,
     acl_system_type,
     compute_integrity_code,
     default_client_name,
@@ -341,6 +342,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._integrity_eight = ""
         self._integrity_display = ""
         self._doors: list[dict] = []
+        self._relays: list[dict[str, str]] = []
         self._system_type = ""
         self._acl_local_id = ""
         self._client_permissions: dict[str, str] = {}
@@ -417,6 +419,16 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     and isinstance(data.get("sip_domain"), str)
                     and bool(data["sip_domain"])
                     and isinstance(data.get("doors"), list)
+                    and isinstance(data.get("relays", []), list)
+                    and all(
+                        isinstance(relay, dict)
+                        and isinstance(relay.get("name"), str)
+                        and bool(relay["name"])
+                        and isinstance(relay.get("address"), str)
+                        and relay["address"].isascii()
+                        and relay["address"].isdigit()
+                        for relay in data.get("relays", [])
+                    )
                 )
             )
         )
@@ -450,6 +462,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                     "sip_password": self._sip_password,
                     "sip_domain": self._sip_domain,
                     "doors": self._doors,
+                    "relays": self._relays,
                     "system_type": self._system_type,
                     "acl_local_id": self._acl_local_id,
                     "client_permissions": self._client_permissions,
@@ -483,6 +496,8 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             self._sip_password = str(data["sip_password"])
             self._sip_domain = str(data["sip_domain"])
             self._doors = list(data["doors"])
+            # Absent from state saved before relays were read from the ACL.
+            self._relays = [dict(relay) for relay in data.get("relays", [])]
             # Absent from state saved before the opener-code setup step.
             self._system_type = str(data.get("system_type", ""))
             # Absent from state saved before doors were learned from rings.
@@ -1399,6 +1414,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
         self._sip_domain = sip_domain
         self._system_type = acl_system_type(payload)
         self._acl_local_id = acl_local_id(payload)
+        self._relays = acl_relays(payload)
         self._client_permissions = acl_client_permissions(payload, self._sip_username)
         _LOGGER.info(
             _LOG_PREFIX + "Pairing grants: conversation=%s, surveillance=%s",
@@ -1481,6 +1497,8 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                 "private_key_pem": self._private_key_pem.decode(),
                 "certificate_pem": self._cert_pem.decode(),
             }
+            if self._relays:
+                entry_data["relays"] = self._relays
             if not self._doors and self._acl_local_id:
                 entry_data[CONF_ACL_LOCAL_ID] = self._acl_local_id
             capabilities = GATEWAY_CAPABILITIES[self._gateway_profile]
@@ -1510,6 +1528,15 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             if self._gateway_profile == GATEWAY_PROFILE_APP_MANAGED
             else ""
         )
+        relay_hint = (
+            f"\n\nRelays discovered ({len(self._relays)}):\n\n"
+            + "\n".join(
+                f"- {relay['name']} (address {relay['address']})"
+                for relay in self._relays
+            )
+            if self._relays
+            else ""
+        )
         return self.async_show_form(
             step_id="confirm",
             data_schema=vol.Schema(
@@ -1529,6 +1556,7 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "door_count": str(len(self._doors)),
                 "door_names": door_lines,
+                "relay_hint": relay_hint,
                 "sip_username": self._sip_username,
                 "sip_domain": self._sip_domain,
                 "opener_code_hint": OPENER_CODE_HINT if code_keys else "",

@@ -306,6 +306,8 @@ def _read_pairing():
                 "system_type": "GlobalIP",
                 "open_door_permission": "no",
                 "conversation_permission": "yes",
+                "relay_count": 0,
+                "second_lock_doors": 0,
             },
         ),
         (
@@ -316,6 +318,8 @@ def _read_pairing():
                 "system_type": "mrange",
                 "open_door_permission": "yes",
                 "conversation_permission": "yes",
+                "relay_count": 0,
+                "second_lock_doors": 0,
             },
         ),
         (
@@ -326,6 +330,8 @@ def _read_pairing():
                 "system_type": "unknown",
                 "open_door_permission": "unknown",
                 "conversation_permission": "yes",
+                "relay_count": 0,
+                "second_lock_doors": 0,
             },
         ),
     ],
@@ -392,7 +398,57 @@ def test_missing_or_ambiguous_client_grant_stays_unknown(session, users):
         "system_type": "unknown",
         "open_door_permission": "unknown",
         "conversation_permission": "unknown",
+        "relay_count": 0,
+        "second_lock_doors": 0,
     }
+
+
+def test_pairing_metadata_counts_relays_and_second_locks_without_private_values(
+    session,
+):
+    body = "\n".join(
+        [
+            "opaque-first-line",
+            "[network]",
+            "systemtype=mrange",
+            "[outdoorstation_0]",
+            "name=Private Front",
+            "address=sip:100000001@sip.example.invalid",
+            "type=1",
+            "secondunlock=1",
+            "[outdoorstation_1]",
+            "name=Private Side",
+            "address=sip:100000002@sip.example.invalid",
+            "type=1",
+            "secondunlock=0",
+            "[relay_0]",
+            "name=Private Main Gate",
+            "address=2",
+            "type=5",
+            "relayincall=1",
+            "[relay_1]",
+            "name=Private Garage",
+            "address=3@sip.example.invalid",
+            "[user_1]",
+            "user=ha-client",
+            "opendoor=yes",
+            "conversation=yes",
+        ]
+    )
+    payload = base64.b64encode(body.encode()).decode().rstrip("=")
+    session(_events(_acl_event(payload, destination=OWN, sender=PANEL)))
+    metadata = _read_pairing()
+    assert metadata == {
+        "status": "found",
+        "system_type": "mrange",
+        "open_door_permission": "yes",
+        "conversation_permission": "yes",
+        "relay_count": 2,
+        "second_lock_doors": 1,
+    }
+    rendered = repr(metadata)
+    for private in ("Private Front", "Private Main Gate", "Private Garage", "100000001"):
+        assert private not in rendered
 
 
 @pytest.mark.parametrize(
