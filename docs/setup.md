@@ -156,6 +156,19 @@ Each assigned outdoor station becomes a device with:
   Use it to clear a notification when the ring is over; the **Ringing**
   sensor stays the one the intercom card reads.
 
+The Smart Access Point itself becomes a device with diagnostic sensors that
+show which connection fails when something stops working:
+
+- **Local API connection**: on while Home Assistant is connected to the local
+  API. While it is off, the outdoor station's entities are unavailable.
+- **SIP connection** (with a SIP account): on while Home Assistant is
+  registered on the SIP server. A closed connection shows at once; a server
+  that disappears without closing it, for example on a power cut, can take up
+  to about 10 minutes, until the next registration refresh fails.
+
+If the local API cannot be reached when Home Assistant starts, the entry is
+not set up yet and both sensors are unavailable until it answers.
+
 There is no call history in this profile. The second lock (`is_secondlock`)
 is not supported yet. IP actuators cannot be assigned to an API user on
 V6.68, so the local API does not list them.
@@ -197,7 +210,9 @@ with its **SIP port**. Left empty, the SIP server is the Smart AP. The PBX must
 accept SIP over TCP for that extension. Give Home Assistant an extension that
 only the door station calls: every call to it counts as a ring. The picture
 while it rings depends on the PBX passing early-media video (H.264) on; the
-ring does not need it. Door opening stays on the Smart AP's local API.
+ring does not need it. Checked with a MikoPBX: the ring arrived at once, the
+picture showed before the call was answered, and **Ring in progress** went off
+when the call ended. Door opening stays on the Smart AP's local API.
 
 Several devices can register on the same account; the Smart AP rings all
 of them and sends them video before the call is answered. Two IQTouch panels
