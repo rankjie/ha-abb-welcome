@@ -72,7 +72,8 @@
         "data_description": {
           "smartap_username": "As shown in the Smart AP user management. It is stored in lower case.",
           "smartap_sip_username": "For example 0010102. Leave empty to use the local API only.",
-          "smartap_sip_host": "Leave empty for the Smart AP's own SIP server. For your own PBX, enter its address; it must accept SIP over TCP."
+          "smartap_sip_host": "Leave empty to use the Smart Access Point's own SIP server; its IP address is then used automatically. To use an external SIP server (your own PBX), enter its IP address.",
+          "smartap_sip_port": "5060 is right for the Smart Access Point and most PBXs. Change it only if your external SIP server uses another port. It must accept SIP over TCP."
         }
       },
       "reauth_confirm": {
@@ -170,7 +171,8 @@
         "data_description": {
           "smartap_sip_username": "For example 0010102. Leave empty to turn SIP off.",
           "smartap_sip_password": "Leave empty to keep the stored password of the same account on the same server.",
-          "smartap_sip_host": "Leave empty for the Smart AP's own SIP server. For your own PBX, enter its address; it must accept SIP over TCP."
+          "smartap_sip_host": "Leave empty to use the Smart Access Point's own SIP server; its IP address is then used automatically. To use an external SIP server (your own PBX), enter its IP address.",
+          "smartap_sip_port": "5060 is right for the Smart Access Point and most PBXs. Change it only if your external SIP server uses another port. It must accept SIP over TCP."
         }
       }
     },
