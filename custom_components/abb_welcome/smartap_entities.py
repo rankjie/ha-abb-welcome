@@ -60,7 +60,6 @@ from .streaming_state import (
 from .smartap import (
     DEFAULT_SMARTAP_PORT,
     HEARTBEAT_SECONDS,
-    SMARTAP_SIP_PORT,
     SMARTAP_SIP_TRANSPORT,
     OutdoorStation,
     SmartApClient,
@@ -69,6 +68,7 @@ from .smartap import (
     outdoor_stations,
     sip_credentials,
     sip_ring_station,
+    sip_server,
     smartap_firmware,
 )
 
@@ -97,7 +97,7 @@ class SmartApRuntime:
     sip_listener: Any = None
     # The camera's door; a ring sets its station_id to the calling SIP account.
     camera_door: Any = None
-    # The Smart AP rejected the SIP account: the API's report is the ring again.
+    # The SIP server rejected the SIP account: the API's report is the ring again.
     sip_auth_rejected: bool = False
 
 
@@ -260,14 +260,14 @@ def _async_start_sip(
     username: str,
     password: str,
 ) -> None:
-    """Register on the Smart AP's SIP server as one more device of the account.
+    """Register on the SIP server as one more device of the account.
 
     The listener only answers 100 Trying, so the indoor station and every
     other device registered on the account keep ringing.
     """
     from .sip_listener import SipListener
 
-    host = entry.data[CONF_GATEWAY_IP]
+    host, port = sip_server(entry.data, entry.options)
 
     @callback
     def _on_ring(call: Any) -> None:
@@ -317,7 +317,7 @@ def _async_start_sip(
         username,
         password,
         host,
-        port=SMARTAP_SIP_PORT,
+        port=port,
         transport=SMARTAP_SIP_TRANSPORT,
         on_ring=_on_ring,
         on_ring_end=_on_ring_end,

@@ -389,6 +389,23 @@ class TestSipRing(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class TestSipServer(unittest.IsolatedAsyncioTestCase):
+    async def test_the_listener_registers_on_the_configured_sip_server(self) -> None:
+        sip_listener = _load_submodule("sip_listener")
+        pbx = {"smartap_sip_host": "192.0.2.30", "smartap_sip_port": 5070}
+        for options, host, port in (({}, "192.0.2.20", 5060), (pbx, "192.0.2.30", 5070)):
+            hass = _Hass()
+            hass.data[DOMAIN] = {_ENTRY_ID: {}}
+            runtime = entities.SmartApRuntime(client=None, stations=[_station()])
+            with mock.patch.object(sip_listener, "SipListener") as listener:
+                entities._async_start_sip(
+                    hass, _entry(options=options), runtime, "0010102", "pw"
+                )
+            self.assertEqual(listener.call_args.args, (host, "0010102", "pw", host))
+            self.assertEqual(listener.call_args.kwargs["port"], port)
+            self.assertEqual(listener.call_args.kwargs["transport"], "tcp")
+
+
 class TestSipAccountRejected(unittest.IsolatedAsyncioTestCase):
     async def test_a_rejected_sip_account_raises_a_repair_and_unload_clears_it(self) -> None:
         sip_listener = _load_submodule("sip_listener")

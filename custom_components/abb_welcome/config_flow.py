@@ -37,7 +37,9 @@ from .const import (
     CONF_GATEWAY_PROFILE,
     CONF_SMARTAP_PASSWORD,
     CONF_SMARTAP_PORT,
+    CONF_SMARTAP_SIP_HOST,
     CONF_SMARTAP_SIP_PASSWORD,
+    CONF_SMARTAP_SIP_PORT,
     CONF_SMARTAP_SIP_USERNAME,
     CONF_SMARTAP_USERNAME,
     CONF_GATEWAY_UUID_OVERRIDE,
@@ -95,6 +97,7 @@ from .pairing_report import PairingReport
 from .redaction import get_redacting_logger
 from .smartap import (
     DEFAULT_SMARTAP_PORT,
+    SMARTAP_SIP_PORT,
     SmartApAuthError,
     SmartApError,
     fetch_configuration,
@@ -199,6 +202,10 @@ STEP_SMARTAP_DATA_SCHEMA = vol.Schema(
         vol.Optional(CONF_SMARTAP_SIP_PASSWORD, default=""): selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
         ),
+        vol.Optional(CONF_SMARTAP_SIP_HOST, default=""): str,
+        vol.Optional(CONF_SMARTAP_SIP_PORT, default=SMARTAP_SIP_PORT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
+        ),
     }
 )
 
@@ -228,6 +235,10 @@ STEP_SMARTAP_SIP_SCHEMA = vol.Schema(
         vol.Optional(CONF_SMARTAP_SIP_USERNAME, default=""): str,
         vol.Optional(CONF_SMARTAP_SIP_PASSWORD, default=""): selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+        ),
+        vol.Optional(CONF_SMARTAP_SIP_HOST, default=""): str,
+        vol.Optional(CONF_SMARTAP_SIP_PORT, default=SMARTAP_SIP_PORT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=65535)
         ),
     }
 )
@@ -598,6 +609,12 @@ class ABBWelcomeConfigFlow(ConfigFlow, domain=DOMAIN):
                         ).strip(),
                         CONF_SMARTAP_SIP_PASSWORD: str(
                             user_input.get(CONF_SMARTAP_SIP_PASSWORD) or ""
+                        ),
+                        CONF_SMARTAP_SIP_HOST: str(
+                            user_input.get(CONF_SMARTAP_SIP_HOST) or ""
+                        ).strip(),
+                        CONF_SMARTAP_SIP_PORT: int(
+                            user_input.get(CONF_SMARTAP_SIP_PORT) or SMARTAP_SIP_PORT
                         ),
                         "gateway_uuid": serial,
                     },
@@ -1610,8 +1627,12 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
         if user_input is not None:
             username = str(user_input.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
             password = str(user_input.get(CONF_SMARTAP_SIP_PASSWORD) or "")
-            stored = str(current.get(CONF_SMARTAP_SIP_USERNAME) or "").strip()
-            if username and not password and username == stored:
+            host = str(user_input.get(CONF_SMARTAP_SIP_HOST) or "").strip()
+            stored = (
+                str(current.get(CONF_SMARTAP_SIP_USERNAME) or "").strip(),
+                str(current.get(CONF_SMARTAP_SIP_HOST) or "").strip(),
+            )
+            if username and not password and (username, host) == stored:
                 # An empty password field keeps the one of the same account.
                 password = str(current.get(CONF_SMARTAP_SIP_PASSWORD) or "")
             return self.async_create_entry(
@@ -1619,13 +1640,23 @@ class ABBWelcomeOptionsFlow(OptionsFlow):
                 data={
                     CONF_SMARTAP_SIP_USERNAME: username,
                     CONF_SMARTAP_SIP_PASSWORD: password if username else "",
+                    CONF_SMARTAP_SIP_HOST: host,
+                    CONF_SMARTAP_SIP_PORT: int(
+                        user_input.get(CONF_SMARTAP_SIP_PORT) or SMARTAP_SIP_PORT
+                    ),
                 },
             )
         return self.async_show_form(
             step_id="smartap",
             data_schema=self.add_suggested_values_to_schema(
                 STEP_SMARTAP_SIP_SCHEMA,
-                {CONF_SMARTAP_SIP_USERNAME: current.get(CONF_SMARTAP_SIP_USERNAME, "")},
+                {
+                    CONF_SMARTAP_SIP_USERNAME: current.get(CONF_SMARTAP_SIP_USERNAME, ""),
+                    CONF_SMARTAP_SIP_HOST: current.get(CONF_SMARTAP_SIP_HOST, ""),
+                    CONF_SMARTAP_SIP_PORT: current.get(
+                        CONF_SMARTAP_SIP_PORT, SMARTAP_SIP_PORT
+                    ),
+                },
             ),
         )
 

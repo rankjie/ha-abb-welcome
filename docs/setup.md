@@ -151,8 +151,8 @@ Each assigned outdoor station becomes a device with:
 - with a SIP account, a **camera** that shows the station while it rings,
 - with a SIP account, a **Ring in progress** sensor that stays on from the
   ring until it stops ringing, whether another device answered or the ring
-  timed out. Its `ring_status` attribute then says `cancelled` when the Smart
-  AP ended the ring, or `expired` if no end arrived in time.
+  timed out. Its `ring_status` attribute then says `cancelled` when the SIP
+  server ended the ring, or `expired` if no end arrived in time.
   Use it to clear a notification when the ring is over; the **Ringing**
   sensor stays the one the intercom card reads.
 
@@ -190,6 +190,14 @@ On the Smart Access Point:
 In Home Assistant, enter the account and its password in the Smart Access
 Point entry's **Configure** dialog (or when adding the entry). Home
 Assistant registers over **TCP** on port 5060, next to the UDP devices.
+
+To use your own PBX (for example Asterisk or MikoPBX) instead, let the indoor
+station's calls reach an extension there and enter the PBX as **SIP server**
+with its **SIP port**. Left empty, the SIP server is the Smart AP. The PBX must
+accept SIP over TCP for that extension. Give Home Assistant an extension that
+only the door station calls: every call to it counts as a ring. The picture
+while it rings depends on the PBX passing early-media video (H.264) on; the
+ring does not need it. Door opening stays on the Smart AP's local API.
 
 Several devices can register on the same account; the Smart AP rings all
 of them and sends them video before the call is answered. Two IQTouch panels

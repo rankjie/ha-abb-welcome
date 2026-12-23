@@ -47,6 +47,7 @@ _SENSITIVE_KEYS = {
     "sip_password",
     "sip_username",
     "smartap_password",
+    "smartap_sip_host",
     "smartap_sip_password",
     "smartap_sip_username",
     "smartap_username",
