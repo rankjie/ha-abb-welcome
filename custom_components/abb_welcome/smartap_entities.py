@@ -709,12 +709,17 @@ async def async_setup_smartap_binary_sensors(
     entities: list[BinarySensorEntity] = [SmartApApiConnectionSensor(entry)]
     if entry.runtime_data.sip_listener is not None:
         entities.append(SmartApSipConnectionSensor(entry))
+    sip_station = (
+        sip_ring_station(entry.runtime_data.stations)
+        if entry.runtime_data.sip_listener is not None
+        else None
+    )
     for station in entry.runtime_data.stations:
         if station.lock_state_path is not None:
             entities.append(SmartApLockSensor(entry, station))
         if station.call_path is not None or entry.runtime_data.sip_listener is not None:
             entities.append(SmartApRingingSensor(entry, station))
-        if entry.runtime_data.sip_listener is not None:
+        if station is sip_station:
             entities.append(SmartApRingInProgressSensor(entry, station))
     async_add_entities(entities)
 

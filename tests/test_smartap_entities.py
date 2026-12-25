@@ -604,6 +604,10 @@ class TestRingInProgressSensor(unittest.TestCase):
         self.entry.runtime_data.sip_listener = None
         self.assertNotIn("SmartApRingInProgressSensor", self._added())
 
+    def test_multi_station_entry_omits_ring_in_progress_sensor(self) -> None:
+        self.entry.runtime_data.stations = [_station(), _station()]
+        self.assertNotIn("SmartApRingInProgressSensor", self._added())
+
 
 class TestConnectionSensors(unittest.IsolatedAsyncioTestCase):
     async def _sensors(self, runtime) -> dict:
