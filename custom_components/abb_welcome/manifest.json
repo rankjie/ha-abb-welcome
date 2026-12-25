@@ -1,6 +1,7 @@
 {
   "domain": "abb_welcome",
   "name": "ABB Welcome",
+  "after_dependencies": ["go2rtc"],
   "codeowners": ["@rankjie"],
   "config_flow": true,
   "dependencies": ["http", "frontend"],
