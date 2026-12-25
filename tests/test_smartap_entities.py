@@ -56,7 +56,10 @@ def _stub(name: str, **attrs) -> None:
 
 def _load_entities():
     _load_submodule("smartap")  # installs the shared stubs
-    kinds = types.SimpleNamespace(LOCK="lock", OCCUPANCY="occupancy", DOORBELL="doorbell")
+    kinds = types.SimpleNamespace(
+        LOCK="lock", OCCUPANCY="occupancy", DOORBELL="doorbell",
+        CONNECTIVITY="connectivity",
+    )
     _stub(
         "homeassistant.components.binary_sensor",
         BinarySensorDeviceClass=kinds,
@@ -68,7 +71,9 @@ def _load_entities():
         EventDeviceClass=kinds,
         EventEntity=type("EventEntity", (), {}),
     )
-    _stub("homeassistant.const", Platform=types.SimpleNamespace(
+    _stub("homeassistant.const", EntityCategory=types.SimpleNamespace(
+        DIAGNOSTIC="diagnostic"
+    ), Platform=types.SimpleNamespace(
         BINARY_SENSOR="binary_sensor", BUTTON="button", CAMERA="camera", EVENT="event"
     ))
     _stub(
@@ -158,6 +163,7 @@ def _entry(data=None, options=None):
             "gateway_ip": "192.0.2.20",
             "smartap_username": "apiuser",
             "smartap_password": "secret",
+            "gateway_uuid": "SMARTAP-1",
             **(data or {}),
         },
         options=options or {},
@@ -389,6 +395,23 @@ class TestSipRing(unittest.IsolatedAsyncioTestCase):
         )
 
 
+class TestSipServer(unittest.IsolatedAsyncioTestCase):
+    async def test_the_listener_registers_on_the_configured_sip_server(self) -> None:
+        sip_listener = _load_submodule("sip_listener")
+        pbx = {"smartap_sip_host": "192.0.2.30", "smartap_sip_port": 5070}
+        for options, host, port in (({}, "192.0.2.20", 5060), (pbx, "192.0.2.30", 5070)):
+            hass = _Hass()
+            hass.data[DOMAIN] = {_ENTRY_ID: {}}
+            runtime = entities.SmartApRuntime(client=None, stations=[_station()])
+            with mock.patch.object(sip_listener, "SipListener") as listener:
+                entities._async_start_sip(
+                    hass, _entry(options=options), runtime, "0010102", "pw"
+                )
+            self.assertEqual(listener.call_args.args, (host, "0010102", "pw", host))
+            self.assertEqual(listener.call_args.kwargs["port"], port)
+            self.assertEqual(listener.call_args.kwargs["transport"], "tcp")
+
+
 class TestSipAccountRejected(unittest.IsolatedAsyncioTestCase):
     async def test_a_rejected_sip_account_raises_a_repair_and_unload_clears_it(self) -> None:
         sip_listener = _load_submodule("sip_listener")
@@ -529,6 +552,105 @@ class TestRingingSensor(unittest.TestCase):
         self.assertEqual(
             self.sensor.extra_state_attributes["source"], "smartap_local_api"
         )
+
+
+class TestRingInProgressSensor(unittest.TestCase):
+    def setUp(self) -> None:
+        self.entry = _entry()
+        self.entry.runtime_data = types.SimpleNamespace(
+            connected=True, stations=[_station()], sip_listener=object(), firmware=""
+        )
+        self.sensor = entities.SmartApRingInProgressSensor(self.entry, _station())
+        self.sensor.hass = object()
+        self.enterContext(mock.patch.object(
+            entities.SmartApRingInProgressSensor, "async_write_ha_state", create=True
+        ))
+
+    def _added(self) -> list:
+        added: list = []
+        asyncio.run(entities.async_setup_smartap_binary_sensors(
+            object(), self.entry, added.extend
+        ))
+        return [type(entity).__name__ for entity in added]
+
+    def test_it_stays_on_until_its_own_call_ends(self) -> None:
+        self.sensor._handle_sip_ring(
+            _SERIAL, {"caller_user": "0010101", "call_id": "call-2"}
+        )
+        self.assertTrue(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes["ring_status"], "ringing")
+
+        self.sensor._handle_sip_ring_end("call-1", "cancelled")
+        self.assertTrue(self.sensor._attr_is_on)
+
+        self.sensor._handle_sip_ring_end("call-2", "cancelled")
+        self.assertFalse(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes, {
+            "caller_user": "0010101",
+            "call_id": "call-2",
+            "ring_status": "cancelled",
+        })
+
+    def test_the_api_report_after_a_call_does_not_turn_it_on(self) -> None:
+        self.sensor._ring({"status": 0}, "smartap_local_api")
+        self.assertFalse(self.sensor._attr_is_on)
+        self.assertEqual(self.sensor.extra_state_attributes, {})
+
+    def test_its_unique_id_does_not_look_like_the_cards_ring_sensor(self) -> None:
+        self.assertFalse(self.sensor._attr_unique_id.endswith("_ringing"))
+
+    def test_only_an_entry_with_sip_gets_it(self) -> None:
+        self.assertIn("SmartApRingInProgressSensor", self._added())
+        self.entry.runtime_data.sip_listener = None
+        self.assertNotIn("SmartApRingInProgressSensor", self._added())
+
+
+class TestConnectionSensors(unittest.IsolatedAsyncioTestCase):
+    async def _sensors(self, runtime) -> dict:
+        entry = _entry()
+        entry.runtime_data = runtime
+        added: list = []
+        await entities.async_setup_smartap_binary_sensors(object(), entry, added.extend)
+        return {type(entity).__name__: entity for entity in added}
+
+    async def test_each_shows_its_own_connection_and_stays_available(self) -> None:
+        listener = types.SimpleNamespace(state="connecting")
+        runtime = entities.SmartApRuntime(
+            client=None, stations=[_station()], connected=True, sip_listener=listener
+        )
+        sensors = await self._sensors(runtime)
+        api = sensors["SmartApApiConnectionSensor"]
+        sip = sensors["SmartApSipConnectionSensor"]
+        self.assertEqual((api.is_on, sip.is_on), (True, False))
+
+        listener.state = "registered"
+        runtime.connected = False
+        self.assertEqual((api.is_on, sip.is_on), (False, True))
+        # The station's entities go unavailable with the API; these must not.
+        self.assertFalse(sensors["SmartApRingingSensor"].available)
+        for sensor in (api, sip):
+            self.assertNotIn("available", dir(sensor))
+        self.assertNotEqual(api._attr_unique_id, sip._attr_unique_id)
+
+    async def test_without_a_sip_account_there_is_only_the_api_sensor(self) -> None:
+        sensors = await self._sensors(
+            entities.SmartApRuntime(client=None, stations=[], connected=True)
+        )
+        self.assertEqual(list(sensors), ["SmartApApiConnectionSensor"])
+
+    async def test_a_sip_state_change_reaches_the_sensor(self) -> None:
+        sip_listener = _load_submodule("sip_listener")
+        hass = _Hass()
+        hass.data[DOMAIN] = {_ENTRY_ID: {}}
+        runtime = entities.SmartApRuntime(client=None, stations=[_station()])
+        with (
+            mock.patch.object(sip_listener, "SipListener") as listener,
+            mock.patch.object(entities, "async_dispatcher_send") as send,
+        ):
+            entities._async_start_sip(hass, _entry(), runtime, "0010102", "pw")
+            listener.call_args.kwargs["on_state_change"]("registered")
+        sensor = (await self._sensors(runtime))["SmartApSipConnectionSensor"]
+        send.assert_called_once_with(hass, sensor._signal)
 
 
 if __name__ == "__main__":

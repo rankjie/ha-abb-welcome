@@ -27,9 +27,12 @@ GATEWAY_PROFILES = (
 CONF_SMARTAP_PORT = "smartap_port"
 CONF_SMARTAP_USERNAME = "smartap_username"
 CONF_SMARTAP_PASSWORD = "smartap_password"
-# Optional SIP account on the Smart AP's SIP server, for real-time rings.
+# Optional SIP account for real-time rings, on the Smart AP's SIP server unless
+# another one (a PBX the indoor station forwards to) is set.
 CONF_SMARTAP_SIP_USERNAME = "smartap_sip_username"
 CONF_SMARTAP_SIP_PASSWORD = "smartap_sip_password"
+CONF_SMARTAP_SIP_HOST = "smartap_sip_host"
+CONF_SMARTAP_SIP_PORT = "smartap_sip_port"
 
 GEO_URL = "https://geo.mybuildings.abb.com"
 DEFAULT_PORTAL_URL = "https://api.eu.mybuildings.abb.com"

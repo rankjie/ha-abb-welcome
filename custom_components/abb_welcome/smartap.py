@@ -105,6 +105,18 @@ def sip_credentials(
     return username, str(merged.get("smartap_sip_password") or "")
 
 
+def sip_server(
+    data: Mapping[str, object], options: Mapping[str, object]
+) -> tuple[str, int]:
+    """Return the SIP server's address and port; the Smart AP's own by default."""
+    merged = {**data, **options}
+    host = str(merged.get("smartap_sip_host") or "").strip()
+    return (
+        host or str(merged["gateway_ip"]),
+        int(merged.get("smartap_sip_port") or SMARTAP_SIP_PORT),
+    )
+
+
 def sip_ring_station(stations: list["OutdoorStation"]) -> "OutdoorStation | None":
     """Return the station a SIP ring belongs to, if that is unambiguous.
 

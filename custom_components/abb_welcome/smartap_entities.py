@@ -21,7 +21,7 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.components.button import ButtonEntity
 from homeassistant.components.event import EventDeviceClass, EventEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import EntityCategory, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import (
     ConfigEntryAuthFailed,
@@ -60,7 +60,6 @@ from .streaming_state import (
 from .smartap import (
     DEFAULT_SMARTAP_PORT,
     HEARTBEAT_SECONDS,
-    SMARTAP_SIP_PORT,
     SMARTAP_SIP_TRANSPORT,
     OutdoorStation,
     SmartApClient,
@@ -69,6 +68,7 @@ from .smartap import (
     outdoor_stations,
     sip_credentials,
     sip_ring_station,
+    sip_server,
     smartap_firmware,
 )
 
@@ -97,7 +97,7 @@ class SmartApRuntime:
     sip_listener: Any = None
     # The camera's door; a ring sets its station_id to the calling SIP account.
     camera_door: Any = None
-    # The Smart AP rejected the SIP account: the API's report is the ring again.
+    # The SIP server rejected the SIP account: the API's report is the ring again.
     sip_auth_rejected: bool = False
 
 
@@ -115,6 +115,10 @@ def signal_sip_ring(entry_id: str) -> str:
 
 def signal_sip_ring_end(entry_id: str) -> str:
     return f"{DOMAIN}_smartap_sip_ring_end_{entry_id}"
+
+
+def signal_sip_state(entry_id: str) -> str:
+    return f"{DOMAIN}_smartap_sip_state_{entry_id}"
 
 
 def _sip_issue_id(entry_id: str) -> str:
@@ -260,14 +264,14 @@ def _async_start_sip(
     username: str,
     password: str,
 ) -> None:
-    """Register on the Smart AP's SIP server as one more device of the account.
+    """Register on the SIP server as one more device of the account.
 
     The listener only answers 100 Trying, so the indoor station and every
     other device registered on the account keep ringing.
     """
     from .sip_listener import SipListener
 
-    host = entry.data[CONF_GATEWAY_IP]
+    host, port = sip_server(entry.data, entry.options)
 
     @callback
     def _on_ring(call: Any) -> None:
@@ -312,15 +316,20 @@ def _async_start_sip(
             translation_placeholders={"entry": entry.title, "account": username},
         )
 
+    @callback
+    def _on_state_change(_state: str) -> None:
+        async_dispatcher_send(hass, signal_sip_state(entry.entry_id))
+
     listener = SipListener(
         host,
         username,
         password,
         host,
-        port=SMARTAP_SIP_PORT,
+        port=port,
         transport=SMARTAP_SIP_TRANSPORT,
         on_ring=_on_ring,
         on_ring_end=_on_ring_end,
+        on_state_change=_on_state_change,
         on_auth_rejected=_on_auth_rejected,
     )
     runtime.sip_listener = listener
@@ -551,6 +560,113 @@ class SmartApRingingSensor(_SmartApEntity, BinarySensorEntity):
         await super().async_will_remove_from_hass()
 
 
+class SmartApRingInProgressSensor(_SmartApEntity, BinarySensorEntity):
+    """On from a SIP ring until that call stops ringing for Home Assistant."""
+
+    _attr_name = "Ring in progress"
+    _attr_icon = "mdi:bell-ring-outline"
+    _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
+
+    def __init__(self, entry: ConfigEntry, station: OutdoorStation) -> None:
+        super().__init__(entry, station)
+        # Not ``_ringing``: the intercom card picks the ring sensor by that end.
+        self._attr_unique_id = f"{station.serial}_ring_in_progress"
+        self._attr_is_on = False
+        self._details: dict[str, object] = {}
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        return dict(self._details)
+
+    async def async_added_to_hass(self) -> None:
+        await self._async_listen_rings()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                signal_sip_ring_end(self._entry.entry_id),
+                self._handle_sip_ring_end,
+            )
+        )
+
+    @callback
+    def _ring(self, details: dict[str, object], source: str) -> None:
+        # The API's report comes after the call, so it never starts a ring here.
+        if source != "smartap_sip":
+            return
+        self._details = {**details, "ring_status": "ringing"}
+        self._attr_is_on = True
+        self.async_write_ha_state()
+
+    @callback
+    def _handle_sip_ring_end(self, call_id: str, status: str) -> None:
+        if self._details.get("call_id") != call_id:
+            return
+        self._details["ring_status"] = status
+        self._attr_is_on = False
+        self.async_write_ha_state()
+
+
+class _SmartApConnectionSensor(BinarySensorEntity):
+    """A connection of the entry, on the Smart AP's own device.
+
+    Always available: it has to show the loss that makes the others unavailable.
+    """
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry: ConfigEntry, key: str, signal: str) -> None:
+        serial = entry.data["gateway_uuid"]
+        self._runtime: SmartApRuntime = entry.runtime_data
+        self._signal = signal
+        self._attr_unique_id = f"{serial}_{key}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, serial)},
+            name="Smart Access Point",
+            manufacturer="ABB / Busch-Jaeger",
+            model="Smart Access Point",
+            serial_number=serial,
+            sw_version=self._runtime.firmware or None,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(self.hass, self._signal, self._handle_change)
+        )
+
+    @callback
+    def _handle_change(self, *_args: Any) -> None:
+        self.async_write_ha_state()
+
+
+class SmartApApiConnectionSensor(_SmartApConnectionSensor):
+    """On while the local API (MQTT) is connected."""
+
+    _attr_name = "Local API connection"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "api_connection", signal_connection(entry.entry_id))
+
+    @property
+    def is_on(self) -> bool:
+        return self._runtime.connected
+
+
+class SmartApSipConnectionSensor(_SmartApConnectionSensor):
+    """On while Home Assistant is registered on the SIP server."""
+
+    _attr_name = "SIP connection"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        super().__init__(entry, "sip_connection", signal_sip_state(entry.entry_id))
+
+    @property
+    def is_on(self) -> bool:
+        return self._runtime.sip_listener.state == "registered"
+
+
 class SmartApDoorbellEvent(_SmartApEntity, EventEntity):
     """Doorbell event per ring; also fires ``abb_welcome_ring`` on the bus."""
 
@@ -590,12 +706,16 @@ class SmartApDoorbellEvent(_SmartApEntity, EventEntity):
 async def async_setup_smartap_binary_sensors(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    entities: list[BinarySensorEntity] = []
+    entities: list[BinarySensorEntity] = [SmartApApiConnectionSensor(entry)]
+    if entry.runtime_data.sip_listener is not None:
+        entities.append(SmartApSipConnectionSensor(entry))
     for station in entry.runtime_data.stations:
         if station.lock_state_path is not None:
             entities.append(SmartApLockSensor(entry, station))
         if station.call_path is not None or entry.runtime_data.sip_listener is not None:
             entities.append(SmartApRingingSensor(entry, station))
+        if entry.runtime_data.sip_listener is not None:
+            entities.append(SmartApRingInProgressSensor(entry, station))
     async_add_entities(entities)
 
 

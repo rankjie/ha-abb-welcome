@@ -140,6 +140,17 @@ def test_options_decide_the_sip_account_even_when_they_clear_it() -> None:
     assert smartap.sip_credentials({}, {}) is None
 
 
+def test_the_sip_server_is_the_smart_ap_unless_another_one_is_set() -> None:
+    data = {"gateway_ip": "192.0.2.20"}
+    assert smartap.sip_server(data, {}) == ("192.0.2.20", 5060)
+    pbx = {"smartap_sip_host": " 192.0.2.30 ", "smartap_sip_port": 5070}
+    assert smartap.sip_server(data, pbx) == ("192.0.2.30", 5070)
+    # Clearing the server in the options goes back to the Smart AP.
+    assert smartap.sip_server(
+        {**data, **pbx}, {"smartap_sip_host": "", "smartap_sip_port": 5060}
+    ) == ("192.0.2.20", 5060)
+
+
 class _FakeMqtt:
     def __init__(self) -> None:
         self.published: list[tuple[str, str, int]] = []
@@ -350,6 +361,8 @@ def test_smartap_entry_stores_lowercase_user_and_serial(monkeypatch) -> None:
         module.CONF_SMARTAP_PASSWORD: "secret",
         module.CONF_SMARTAP_SIP_USERNAME: "",
         module.CONF_SMARTAP_SIP_PASSWORD: "",
+        module.CONF_SMARTAP_SIP_HOST: "",
+        module.CONF_SMARTAP_SIP_PORT: 5060,
         "gateway_uuid": SMARTAP,
     }
 
@@ -424,7 +437,11 @@ def test_smartap_options_show_the_sip_account_without_its_password(monkeypatch) 
     result = _run(flow.async_step_init())
     assert result["type"] == "form"
     assert result["step_id"] == "smartap"
-    assert flow.suggested == {module.CONF_SMARTAP_SIP_USERNAME: "0010102"}
+    assert flow.suggested == {
+        module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        module.CONF_SMARTAP_SIP_HOST: "",
+        module.CONF_SMARTAP_SIP_PORT: 5060,
+    }
 
 
 def test_smartap_options_keep_the_password_when_left_empty(monkeypatch) -> None:
@@ -440,6 +457,29 @@ def test_smartap_options_keep_the_password_when_left_empty(monkeypatch) -> None:
     assert result["data"] == {
         module.CONF_SMARTAP_SIP_USERNAME: "0010102",
         module.CONF_SMARTAP_SIP_PASSWORD: "old",
+        module.CONF_SMARTAP_SIP_HOST: "",
+        module.CONF_SMARTAP_SIP_PORT: 5060,
+    }
+
+
+def test_smartap_options_save_a_sip_server_and_ask_for_its_password(monkeypatch) -> None:
+    module = _load_config_flow()
+    flow = _options_flow(module, monkeypatch, {
+        module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        module.CONF_SMARTAP_SIP_PASSWORD: "old",
+    })
+    result = _run(flow.async_step_smartap({
+        module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        module.CONF_SMARTAP_SIP_PASSWORD: "",
+        module.CONF_SMARTAP_SIP_HOST: " 192.0.2.30 ",
+        module.CONF_SMARTAP_SIP_PORT: 5070,
+    }))
+    assert result["data"] == {
+        module.CONF_SMARTAP_SIP_USERNAME: "0010102",
+        # The Smart AP's password is not sent to another server.
+        module.CONF_SMARTAP_SIP_PASSWORD: "",
+        module.CONF_SMARTAP_SIP_HOST: "192.0.2.30",
+        module.CONF_SMARTAP_SIP_PORT: 5070,
     }
 
 
@@ -456,6 +496,8 @@ def test_smartap_options_do_not_reuse_the_password_for_another_account(monkeypat
     assert result["data"] == {
         module.CONF_SMARTAP_SIP_USERNAME: "0010103",
         module.CONF_SMARTAP_SIP_PASSWORD: "",
+        module.CONF_SMARTAP_SIP_HOST: "",
+        module.CONF_SMARTAP_SIP_PORT: 5060,
     }
 
 
@@ -469,6 +511,8 @@ def test_smartap_options_empty_account_turns_sip_off(monkeypatch) -> None:
     assert result["data"] == {
         module.CONF_SMARTAP_SIP_USERNAME: "",
         module.CONF_SMARTAP_SIP_PASSWORD: "",
+        module.CONF_SMARTAP_SIP_HOST: "",
+        module.CONF_SMARTAP_SIP_PORT: 5060,
     }
 
 
@@ -488,6 +532,7 @@ def test_smartap_secrets_are_redacted_in_logs_and_refresh_names_the_reload() -> 
         "smartap_password": "secret",
         "smartap_sip_username": "0010102",
         "smartap_sip_password": "sip-secret",
+        "smartap_sip_host": "192.0.2.30",
     })
     assert set(logged.values()) == {redaction.REDACTED}
 
