@@ -210,6 +210,58 @@ test("continuous media-time progress renews the stall deadline", () => {
   assert.deepEqual(errors, ["stalled"]);
 });
 
+test("a paused video is not a stall and gets a fresh deadline when resumed", () => {
+  for (const frameCallbacks of [true, false]) {
+    const video = new FakeVideo({ frameCallbacks });
+    const { monitor, states, errors, clock } = monitorFor(video);
+    const showFrame = () => {
+      if (frameCallbacks) video.frame(onlyFrame(video));
+      else { video.currentTime += 1; video.emit("timeupdate"); }
+    };
+    monitor.start();
+    video.readyState = 4;
+    video.videoWidth = 640;
+    video.videoHeight = 480;
+    showFrame();
+
+    clock.advance(5_000);
+    video.paused = true;
+    video.emit("pause");
+    clock.advance(frontend.LIVE_STALL_TIMEOUT_MS * 6);
+    video.emit("stalled");
+    assert.deepEqual(errors, [], "pausing is not a stall");
+    assert.equal(states.at(-1), "paused", "the Play button stays available");
+
+    video.paused = false;
+    video.emit("play");
+    clock.advance(frontend.LIVE_STALL_TIMEOUT_MS - 1);
+    assert.deepEqual(errors, [], "resuming starts a new deadline");
+    showFrame();
+    assert.equal(states.at(-1), "playing");
+    clock.advance(frontend.LIVE_STALL_TIMEOUT_MS - 1);
+    assert.deepEqual(errors, []);
+    clock.advance(1);
+    assert.deepEqual(errors, ["stalled"], "a real freeze after resuming is still caught");
+  }
+});
+
+test("a video that never restarts after resuming still stalls", () => {
+  const video = new FakeVideo();
+  const { monitor, errors, clock } = monitorFor(video);
+  monitor.start();
+  video.videoWidth = 640;
+  video.videoHeight = 480;
+  video.frame(onlyFrame(video));
+  video.paused = true;
+  video.emit("pause");
+  clock.advance(60_000);
+  video.paused = false;
+  video.emit("play");
+  clock.advance(frontend.LIVE_STALL_TIMEOUT_MS);
+  assert.deepEqual(errors, ["stalled"]);
+  assert.equal(clock.timers.size, 0);
+});
+
 test("repeated callbacks for the same media time do not conceal a freeze", () => {
   const video = new FakeVideo();
   const { monitor, errors, clock } = monitorFor(video);

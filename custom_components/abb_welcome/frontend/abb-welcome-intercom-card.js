@@ -695,6 +695,7 @@ export class VideoPlaybackMonitor {
     const check = () => {
       if (!current()) return;
       this._timer = null;
+      if (this._receivedFrame && this.video.paused === true) return;
       const limit = this._receivedFrame ? LIVE_STALL_TIMEOUT_MS : LIVE_START_TIMEOUT_MS;
       const remaining = limit - (this._now() - this._lastFrameAt);
       if (remaining <= 0) this._fail(this._receivedFrame ? "stalled" : "timeout");
@@ -725,9 +726,28 @@ export class VideoPlaybackMonitor {
     };
     for (const name of ["loadeddata", "playing", "timeupdate"]) listen(name, fallbackFrame);
     for (const name of ["waiting", "stalled"]) {
-      listen(name, () => this._set(this._receivedFrame ? "buffering" : "waiting"));
+      listen(name, () => {
+        if (this._receivedFrame && this.video.paused === true) return;
+        this._set(this._receivedFrame ? "buffering" : "waiting");
+      });
     }
-    listen("pause", () => this._set("paused"));
+    // Once video has played, a pause suspends the stall deadline and resuming
+    // starts a new one. Startup stays bounded even while paused.
+    const clearDeadline = () => {
+      if (this._timer !== null) this._clearTimeout(this._timer);
+      this._timer = null;
+    };
+    listen("pause", () => {
+      if (this._receivedFrame) clearDeadline();
+      this._set("paused");
+    });
+    listen("play", () => {
+      if (!this._receivedFrame) return;
+      clearDeadline();
+      this._lastFrameAt = this._now();
+      this._timer = this._setTimeout(check, LIVE_STALL_TIMEOUT_MS);
+      if (this.state === "paused") this._set("buffering");
+    });
     listen("ended", () => this._fail("ended"));
     listen("error", () => this._fail("video-error"));
     this._timer = this._setTimeout(check, LIVE_START_TIMEOUT_MS);
