@@ -1098,11 +1098,10 @@ class ABBWelcomeCamera(DoorCallStateMixin, Camera):
         return int(port) if port else None
 
     def _ha_lan_host(self) -> str:
-        for attr in ("internal_url", "external_url"):
-            raw = getattr(self.hass.config, attr, None)
-            host = urlparse(raw).hostname if raw else ""
-            if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):
-                return host
+        raw = getattr(self.hass.config, "internal_url", None)
+        host = urlparse(raw).hostname if raw else ""
+        if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):
+            return host
         api = getattr(self.hass.config, "api", None)
         host = getattr(api, "host", None)
         if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):

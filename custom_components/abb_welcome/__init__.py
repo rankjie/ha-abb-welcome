@@ -134,12 +134,17 @@ def _station_id_from_sip_value(value: str) -> str:
 
 
 def _configured_hass_lan_host(hass: HomeAssistant) -> str:
-    """Return an HA URL host that LAN clients can use, if one is configured."""
-    for attr in ("internal_url", "external_url"):
-        raw = getattr(hass.config, attr, None)
-        host = urlparse(raw).hostname if raw else ""
-        if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):
-            return host
+    """Return an HA URL host that LAN clients can use, if one is configured.
+
+    Never fall back to ``external_url``: external URLs commonly point at a
+    cloud tunnel, Cloudflare proxy, or reverse proxy that does not forward the
+    LAN RTSP proxy port, which breaks local clients like Scrypted/HomeKit when
+    ``internal_url`` is left on Home Assistant's automatic default.
+    """
+    raw = getattr(hass.config, "internal_url", None)
+    host = urlparse(raw).hostname if raw else ""
+    if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):
+        return host
     api = getattr(hass.config, "api", None)
     host = getattr(api, "host", None)
     if host and host not in ("0.0.0.0", "::", "localhost", "127.0.0.1"):
